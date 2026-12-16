@@ -46,7 +46,8 @@ def test_profile_and_low_ram_choice(tmp_path):
     assert scanner.resolve_model(umt5, m, prof, 64)["file"] == "umt5_xxl_fp16.safetensors"
 
 
-def test_scan_reports_existing_and_missing(tmp_path):
+def test_scan_reports_existing_and_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(scanner, "_min_sizes", lambda m: {})  # file giả chỉ 1 byte
     root = make_comfy(tmp_path)
     models = root / "models"
     (models / "background_removal").mkdir(parents=True)
@@ -153,3 +154,26 @@ def test_api_scan_and_local_only(tmp_path, monkeypatch):
     # máy khác trong LAN không được bấm cài
     c2 = TestClient(main.app, client=("192.168.1.20", 5000))
     assert c2.post("/api/setup/install").status_code == 403
+
+
+def test_truncated_download_is_not_counted(tmp_path):
+    root = make_comfy(tmp_path)
+    unet = root / "models" / "unet"
+    unet.mkdir(parents=True)
+    # file tải dở: còn .part rỗng bên cạnh, và nhỏ hơn nhiều so với 9,7 GB
+    f = unet / "wan2.2_i2v_high_noise_14B_Q4_K_M.gguf"
+    f.write_bytes(b"x" * 1000)
+    (unet / (f.name + ".part")).write_bytes(b"")
+    comfy = detect.inspect_root(tmp_path)
+    items = {m["id"]: m for g in scanner.scan(comfy, hw())["groups"] for m in g["models"]}
+    assert not items["wan_high"]["found"] and items["wan_high"]["partial"]
+    # bỏ .part đi nhưng file vẫn quá nhỏ: vẫn chưa tính là có
+    (unet / (f.name + ".part")).unlink()
+    items = {m["id"]: m for g in scanner.scan(comfy, hw())["groups"] for m in g["models"]}
+    assert not items["wan_high"]["found"]
+
+
+def test_ram_31_7_no_warning(tmp_path):
+    make_comfy(tmp_path)
+    rep = scanner.scan(detect.inspect_root(tmp_path), hw(ram=31.7))
+    assert not any("RAM" in w for w in rep["warnings"])

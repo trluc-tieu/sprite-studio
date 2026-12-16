@@ -50,26 +50,39 @@ def resolve_model(m: dict, manifest: dict, profile: dict, ram_gb: float) -> dict
     }
 
 
-def _find_model(model_dirs: list[Path], folder: str, accepted: list[str]) -> str | None:
+def _usable(f: Path, min_bytes: int) -> bool:
+    """File dùng được: không còn .part bên cạnh và không nhỏ bất thường (tải dở)."""
+    if not f.is_file() or f.with_name(f.name + ".part").exists():
+        return False
+    return f.stat().st_size >= min_bytes
+
+
+def _find_model(model_dirs: list[Path], folder: str, accepted: list[str],
+                min_sizes: dict[str, int] | None = None) -> str | None:
     # ComfyUI coi unet/ và diffusion_models/ là một; text_encoders/ và clip/ cũng vậy
     aliases = {"unet": ["unet", "diffusion_models"], "diffusion_models": ["diffusion_models", "unet"],
                "text_encoders": ["text_encoders", "clip"], "clip": ["clip", "text_encoders"]}
+    min_sizes = min_sizes or {}
     for base in model_dirs:
         for sub in aliases.get(folder, [folder]):
             d = base / sub
             if not d.is_dir():
                 continue
             for name in accepted:
-                f = d / name
-                # file .part còn đó nghĩa là tải dở
-                if f.is_file() and not (d / (name + ".part")).exists():
-                    return str(f)
-            # cho phép mô hình nằm trong thư mục con
-            for name in accepted:
-                hits = [h for h in d.rglob(name) if h.is_file()]
-                if hits:
-                    return str(hits[0])
+                # cho phép mô hình nằm ngay trong thư mục hoặc trong thư mục con
+                for f in [d / name, *d.rglob(name)]:
+                    if _usable(f, min_sizes.get(name, 1)):
+                        return str(f)
     return None
+
+
+def _min_sizes(m: dict) -> dict[str, int]:
+    """Dung lượng tối thiểu (50% ước lượng) cho mỗi tên file biết trước dung lượng."""
+    out = {}
+    for v in [m, m.get("low_ram") or {}, *(m.get("variants") or {}).values()]:
+        if v.get("file") and v.get("size_gb"):
+            out[v["file"]] = int(v["size_gb"] * 0.5 * 1024**3)
+    return out
 
 
 def scan(comfy: ComfyInstall | None, hw: Hardware, server_classes: set[str] | None = None,
@@ -89,7 +102,7 @@ def scan(comfy: ComfyInstall | None, hw: Hardware, server_classes: set[str] | No
         report["warnings"].append("Không thấy GPU NVIDIA (nvidia-smi). Animation sẽ không chạy được hoặc rất chậm.")
     elif hw.vram_gb < 11:
         report["warnings"].append(f"GPU chỉ có {hw.vram_gb} GB VRAM: dùng bản Wan nén mạnh, chậm và kém hơn.")
-    if hw.ram_gb < 32:
+    if hw.ram_gb < 30:   # máy lắp 32 GB thường chỉ báo khoảng 31,7 GB
         report["warnings"].append(f"RAM {hw.ram_gb} GB hơi ít; nên từ 32 GB.")
 
     if not comfy:
@@ -119,8 +132,9 @@ def scan(comfy: ComfyInstall | None, hw: Hardware, server_classes: set[str] | No
         items = []
         for m in g["models"]:
             r = resolve_model(m, manifest, profile, hw.ram_gb)
-            r["found"] = _find_model(model_dirs, r["folder"], r["accepted"])
-            r["partial"] = (Path(comfy.models_dir) / r["folder"] / (r["file"] + ".part")).exists()
+            r["found"] = _find_model(model_dirs, r["folder"], r["accepted"], _min_sizes(m))
+            target = Path(comfy.models_dir) / r["folder"] / r["file"]
+            r["partial"] = not r["found"] and (target.with_name(target.name + ".part").exists() or target.is_file())
             items.append(r)
             if active and not r["found"]:
                 missing_gb += r["size_gb"]
