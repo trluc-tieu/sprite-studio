@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprite Studio · Thiết lập</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Sprite Studio</h1>
+  <nav><a class="active" href="/">Thiết lập</a><span class="soon">Tạo animation (sắp có)</span></nav>
+</header>
+<main>
+  <section id="summary" class="banner">Đang kiểm tra máy…</section>
+  <section class="cards" id="cards"></section>
+  <section id="warnings"></section>
+
+  <section id="pick-root" hidden>
+    <h2>Chưa tìm thấy ComfyUI</h2>
+    <p>Nhập thư mục cài ComfyUI (thư mục có <code>main.py</code>, hoặc thư mục cha của nó). Nếu máy chưa có ComfyUI, cài
+      <a href="https://www.comfy.org/download" target="_blank" rel="noopener">ComfyUI Desktop</a> trước.</p>
+    <div class="row"><input id="root-input" placeholder="F:\AILocal\ComfyUI"><button id="root-save">Dùng thư mục này</button></div>
+    <p id="root-error" class="error"></p>
+  </section>
+
+  <section id="nodes-sec" hidden>
+    <h2>Custom node</h2>
+    <ul id="nodes" class="items"></ul>
+  </section>
+
+  <section id="groups-sec" hidden>
+    <h2>Mô hình</h2>
+    <div id="groups"></div>
+  </section>
+
+  <section id="action" hidden>
+    <button id="install" class="primary">Cài bổ sung</button>
+    <button id="rescan">Kiểm tra lại</button>
+    <span id="action-note"></span>
+  </section>
+
+  <section id="job" hidden>
+    <h2>Đang cài đặt <button id="cancel" class="small">Huỷ</button></h2>
+    <ul id="steps" class="items"></ul>
+    <details><summary>Nhật ký</summary><pre id="log"></pre></details>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,225 @@
+# Danh sách những gì Sprite Studio cần trong ComfyUI.
+# Sửa file này khi đổi mô hình hay thêm tính năng: mọi máy trong team sẽ được nhắc cài bổ sung.
+#
+# Mỗi mô hình có:
+#   id, name, folder (thư mục con trong models/), file (tên file sau khi tải), url, size_gb (ước lượng)
+#   sha256 (tuỳ chọn; có thì kiểm tra sau khi tải)
+#   alternatives (tuỳ chọn): các tên file khác cũng được chấp nhận là "đã có"
+#   variants (tuỳ chọn): chọn bản theo phần cứng, xem "profiles"
+# Mỗi nhóm (group) có required: true/false. Nhóm không bắt buộc chỉ cài khi người dùng chọn.
+
+version: 1
+
+hf: https://huggingface.co
+
+# Chọn bản mô hình theo VRAM (GB). Profile đầu tiên có min_vram <= VRAM của máy được dùng.
+profiles:
+  - id: vram24
+    name: "24 GB VRAM trở lên"
+    min_vram: 22
+    wan_quant: Q8_0
+  - id: vram12
+    name: "12 đến 16 GB VRAM"
+    min_vram: 11
+    wan_quant: Q4_K_M
+  - id: vram8
+    name: "Dưới 12 GB VRAM (chậm, chất lượng thấp hơn)"
+    min_vram: 0
+    wan_quant: Q3_K_M
+
+# RAM máy dưới mức này thì dùng text encoder fp8 thay vì fp16 (GB)
+low_ram_gb: 48
+
+nodes:
+  - id: gguf
+    name: ComfyUI-GGUF
+    why: "Nạp mô hình Wan 14B và Qwen dạng GGUF"
+    repo: city96/ComfyUI-GGUF
+    branch: main
+    dir: ComfyUI-GGUF
+    check_class: UnetLoaderGGUF
+  - id: spritekiln
+    name: SpriteKiln
+    why: "Node và workflow tạo sprite, animation, xuất sprite sheet"
+    repo: brunocpf/spritekiln
+    branch: main
+    dir: ComfyUI-SpriteKiln
+    subdir: ComfyUI-SpriteKiln        # chỉ chép thư mục con này vào custom_nodes
+    workflows: workflows              # chép workflow vào user/default/workflows/SpriteKiln
+    workflows_glob: "SpriteKiln_*.json"
+    check_class: SK_AnimationPreset
+
+groups:
+  - id: core
+    name: "Ảnh tĩnh: tạo nhân vật, chỉnh sửa, tách nền"
+    required: true
+    models:
+      - id: birefnet
+        name: BiRefNet (tách nền)
+        folder: background_removal
+        file: birefnet.safetensors
+        url: "{hf}/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors"
+        size_gb: 0.44
+      - id: zimage
+        name: Z-Image Turbo
+        folder: diffusion_models
+        file: z_image_turbo_bf16.safetensors
+        url: "{hf}/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors"
+        size_gb: 12.3
+      - id: qwen3_4b
+        name: Qwen3 4B (text encoder của Z-Image)
+        folder: text_encoders
+        file: qwen_3_4b.safetensors
+        url: "{hf}/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors"
+        size_gb: 8.0
+      - id: ae_vae
+        name: VAE của Z-Image
+        folder: vae
+        file: ae.safetensors
+        url: "{hf}/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors"
+        size_gb: 0.33
+      - id: klein4b
+        name: FLUX.2 klein 4B
+        folder: diffusion_models
+        file: flux-2-klein-4b.safetensors
+        url: "{hf}/Comfy-Org/flux2-klein/resolve/main/split_files/diffusion_models/flux-2-klein-4b.safetensors"
+        size_gb: 7.8
+      - id: klein4b_base
+        name: FLUX.2 klein base 4B
+        folder: diffusion_models
+        file: flux-2-klein-base-4b.safetensors
+        url: "{hf}/Comfy-Org/flux2-klein/resolve/main/split_files/diffusion_models/flux-2-klein-base-4b.safetensors"
+        size_gb: 7.8
+      - id: flux2_vae
+        name: VAE của FLUX.2
+        folder: vae
+        file: flux2-vae.safetensors
+        url: "{hf}/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors"
+        size_gb: 0.34
+      - id: lora_zimage_pixel
+        name: LoRA pixel art (Z-Image)
+        folder: loras
+        file: spritekiln_zimage_pixel_art.safetensors
+        url: "{hf}/tarn59/pixel_art_style_lora_z_image_turbo/resolve/main/pixel_art_style_z_image_turbo.safetensors"
+        size_gb: 0.17
+      - id: lora_klein_pixel
+        name: LoRA pixel art (klein)
+        folder: loras
+        file: spritekiln_klein_pixel_art.safetensors
+        url: "{hf}/Limbicnation/pixel-art-lora/resolve/main/pytorch_lora_weights.comfyui.safetensors"
+        size_gb: 0.1
+      - id: lora_klein_walk
+        name: LoRA sprite sheet đi bộ 4 hướng (klein)
+        folder: loras
+        file: spritekiln_klein_base_4walk_sheet.safetensors
+        url: "{hf}/svntax-dev/pixel_spritesheet_4walk_small_lora_v1/resolve/main/pixel_4walk_small_flux2_klein_base_4b_v1.safetensors"
+        size_gb: 0.1
+      - id: lora_klein_multiview
+        name: LoRA nhiều góc nhìn 2x2 (klein)
+        folder: loras
+        file: spritekiln_klein_2x2_multiview.safetensors
+        url: "{hf}/fal/flux-2-klein-4b-spritesheet-lora/resolve/main/mFtSubaAlDqtHyKk6eIPi_pytorch_lora_weights_comfy_converted.safetensors"
+        size_gb: 0.1
+
+  - id: anim
+    name: "Animation: Wan 2.2 image-to-video 14B"
+    required: true
+    models:
+      - id: wan_high
+        name: Wan 2.2 I2V 14B high-noise
+        folder: unet
+        variants:
+          Q8_0:   { file: wan2.2_i2v_high_noise_14B_Q8_0.gguf,   url: "{hf}/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/HighNoise/Wan2.2-I2V-A14B-HighNoise-Q8_0.gguf",   size_gb: 15.4 }
+          Q4_K_M: { file: wan2.2_i2v_high_noise_14B_Q4_K_M.gguf, url: "{hf}/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/HighNoise/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf", size_gb: 9.7 }
+          Q3_K_M: { file: wan2.2_i2v_high_noise_14B_Q3_K_M.gguf, url: "{hf}/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/HighNoise/Wan2.2-I2V-A14B-HighNoise-Q3_K_M.gguf", size_gb: 7.2 }
+      - id: wan_low
+        name: Wan 2.2 I2V 14B low-noise
+        folder: unet
+        variants:
+          Q8_0:   { file: wan2.2_i2v_low_noise_14B_Q8_0.gguf,   url: "{hf}/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/LowNoise/Wan2.2-I2V-A14B-LowNoise-Q8_0.gguf",   size_gb: 15.4 }
+          Q4_K_M: { file: wan2.2_i2v_low_noise_14B_Q4_K_M.gguf, url: "{hf}/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/LowNoise/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf", size_gb: 9.7 }
+          Q3_K_M: { file: wan2.2_i2v_low_noise_14B_Q3_K_M.gguf, url: "{hf}/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/LowNoise/Wan2.2-I2V-A14B-LowNoise-Q3_K_M.gguf", size_gb: 7.2 }
+      - id: wan21_vae
+        name: Wan 2.1 VAE
+        folder: vae
+        file: wan_2.1_vae.safetensors
+        url: "{hf}/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors"
+        size_gb: 0.25
+      - id: umt5
+        name: UMT5-XXL (text encoder của Wan)
+        folder: text_encoders
+        low_ram:   { file: umt5_xxl_fp8_e4m3fn_scaled.safetensors, url: "{hf}/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors", size_gb: 6.7 }
+        file: umt5_xxl_fp16.safetensors
+        url: "{hf}/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp16.safetensors"
+        size_gb: 11.4
+        alternatives: [umt5_xxl_fp16.safetensors, umt5_xxl_fp8_e4m3fn_scaled.safetensors]
+      - id: lora_wan_pixel
+        name: LoRA pixel animate (Wan 2.2)
+        folder: loras
+        file: spritekiln_wan22_pixel_animate.safetensors
+        url: "{hf}/styly-agents/Wan2-2-pixel-animate/resolve/main/wan2.2_animate_adapter_model.safetensors"
+        size_gb: 0.6
+      - id: lora_wan_light_high
+        name: LoRA Lightning 4 bước (high)
+        folder: loras
+        file: wan2.2_i2v_lightning_4step_high.safetensors
+        url: "{hf}/lightx2v/Wan2.2-Lightning/resolve/main/Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/high_noise_model.safetensors"
+        size_gb: 0.6
+      - id: lora_wan_light_low
+        name: LoRA Lightning 4 bước (low)
+        folder: loras
+        file: wan2.2_i2v_lightning_4step_low.safetensors
+        url: "{hf}/lightx2v/Wan2.2-Lightning/resolve/main/Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors"
+        size_gb: 0.6
+
+  - id: hq_rotate
+    name: "Xoay nhiều góc chất lượng cao (Qwen-Image-Edit)"
+    required: false
+    models:
+      - id: qwen_edit
+        name: Qwen-Image-Edit-2511 Q4_K_M
+        folder: unet
+        file: qwen-image-edit-2511-Q4_K_M.gguf
+        url: "{hf}/unsloth/Qwen-Image-Edit-2511-GGUF/resolve/main/qwen-image-edit-2511-Q4_K_M.gguf"
+        size_gb: 13.1
+      - id: qwen_vl
+        name: Qwen2.5-VL 7B (text encoder)
+        folder: text_encoders
+        file: qwen_2.5_vl_7b.safetensors
+        url: "{hf}/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b.safetensors"
+        size_gb: 16.6
+      - id: qwen_vae
+        name: VAE của Qwen-Image
+        folder: vae
+        file: qwen_image_vae.safetensors
+        url: "{hf}/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors"
+        size_gb: 0.25
+      - id: qwen_angles
+        name: LoRA Multiple-Angles
+        folder: loras
+        file: qwen-image-edit-2511-multiple-angles-lora.safetensors
+        url: "{hf}/fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA/resolve/main/qwen-image-edit-2511-multiple-angles-lora.safetensors"
+        size_gb: 0.3
+      - id: qwen_light
+        name: LoRA Lightning 4 bước (Qwen)
+        folder: loras
+        file: Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors
+        url: "{hf}/lightx2v/Qwen-Image-Edit-2511-Lightning/resolve/main/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"
+        size_gb: 0.85
+
+  - id: parts
+    name: "Tách bộ phận để rig, normal map HD"
+    required: false
+    models:
+      - id: moge2
+        name: MoGe-2
+        folder: geometry_estimation
+        file: moge_2_vitl_normal_fp16.safetensors
+        url: "{hf}/Comfy-Org/MoGe/resolve/main/geometry_estimation/moge_2_vitl_normal_fp16.safetensors"
+        size_gb: 0.66
+      - id: sam31
+        name: SAM 3.1
+        folder: checkpoints
+        file: sam3.1_multiplex_fp16.safetensors
+        url: "{hf}/Comfy-Org/sam3.1/resolve/main/checkpoints/sam3.1_multiplex_fp16.safetensors"
+        size_gb: 1.7

@@ -1,0 +1,155 @@
+import threading
+import time
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from app.setup import detect, scan as scanner
+from app.setup.installer import Job, Step, download
+
+
+def make_comfy(tmp: Path) -> Path:
+    root = tmp / "Comfy" / "ComfyUI" / "ComfyUI"
+    (root / "comfy").mkdir(parents=True)
+    (root / "main.py").write_text("")
+    (root / "comfyui_version.py").write_text('__version__ = "0.44.2"\n')
+    (root / "custom_nodes").mkdir()
+    (root / ".venv" / "bin").mkdir(parents=True)
+    (root / ".venv" / "bin" / "python").write_text("")
+    (root / ".venv" / "Scripts").mkdir(parents=True)
+    (root / ".venv" / "Scripts" / "python.exe").write_text("")
+    return root
+
+
+def hw(vram=12.0, ram=31.7, disk=500.0):
+    return detect.Hardware(os="test", gpus=[{"name": "RTX 5070", "vram_gb": vram}], vram_gb=vram, ram_gb=ram, disk_free_gb=disk)
+
+
+def test_finds_nested_desktop_layout(tmp_path):
+    make_comfy(tmp_path)
+    found = detect.inspect_root(tmp_path)
+    assert found and found.root.endswith("ComfyUI")
+    assert found.version == "0.44.2"
+    assert found.python
+
+
+def test_profile_and_low_ram_choice(tmp_path):
+    m = scanner.load_manifest()
+    assert scanner.pick_profile(m, 11.9)["wan_quant"] == "Q4_K_M"
+    assert scanner.pick_profile(m, 24)["wan_quant"] == "Q8_0"
+    assert scanner.pick_profile(m, 8)["wan_quant"] == "Q3_K_M"
+    umt5 = next(x for g in m["groups"] for x in g["models"] if x["id"] == "umt5")
+    prof = scanner.pick_profile(m, 12)
+    assert scanner.resolve_model(umt5, m, prof, 31.7)["file"] == "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+    assert scanner.resolve_model(umt5, m, prof, 64)["file"] == "umt5_xxl_fp16.safetensors"
+
+
+def test_scan_reports_existing_and_missing(tmp_path):
+    root = make_comfy(tmp_path)
+    models = root / "models"
+    (models / "background_removal").mkdir(parents=True)
+    (models / "background_removal" / "birefnet.safetensors").write_bytes(b"x")
+    (models / "text_encoders").mkdir()
+    (models / "text_encoders" / "umt5_xxl_fp8_e4m3fn_scaled.safetensors").write_bytes(b"x")
+    # bản Wan khác mức nén, nằm trong diffusion_models: vẫn tính là có
+    (models / "diffusion_models").mkdir()
+    (models / "diffusion_models" / "wan2.2_i2v_high_noise_14B_Q3_K_M.gguf").write_bytes(b"x")
+    # tải dở thì không tính
+    (models / "vae").mkdir()
+    (models / "vae" / "wan_2.1_vae.safetensors.part").write_bytes(b"x")
+    (root / "custom_nodes" / "ComfyUI-GGUF").mkdir()
+
+    comfy = detect.inspect_root(tmp_path)
+    rep = scanner.scan(comfy, hw(), server_classes={"UnetLoaderGGUF"})
+    items = {m["id"]: m for g in rep["groups"] for m in g["models"]}
+    assert items["birefnet"]["found"]
+    assert items["umt5"]["found"]
+    assert items["wan_high"]["found"]
+    assert not items["wan_low"]["found"]
+    assert not items["wan21_vae"]["found"] and items["wan21_vae"]["partial"]
+    nodes = {n["id"]: n for n in rep["nodes"]}
+    assert nodes["gguf"]["installed"] and nodes["gguf"]["loaded"]
+    assert not nodes["spritekiln"]["installed"]
+    assert not rep["ready"]
+    # nhóm tuỳ chọn không tính vào dung lượng khi chưa chọn
+    opt = next(g for g in rep["groups"] if g["id"] == "hq_rotate")
+    assert not opt["active"]
+    rep2 = scanner.scan(comfy, hw(), selected_optional=["hq_rotate"])
+    assert rep2["missing_gb"] > rep["missing_gb"]
+
+
+class RangeHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        path = Path(self.translate_path(self.path))
+        data = path.read_bytes()
+        rng = self.headers.get("Range")
+        if rng:
+            start = int(rng.split("=")[1].split("-")[0])
+            if start >= len(data):
+                self.send_response(416); self.end_headers(); return
+            body = data[start:]
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}")
+        else:
+            body = data
+            self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def server(tmp_path):
+    srv_dir = tmp_path / "srv"
+    srv_dir.mkdir()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), partial(RangeHandler, directory=str(srv_dir)))
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    yield srv_dir, f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+
+
+def test_download_resumes_and_checks_sha(tmp_path, server):
+    import hashlib
+    srv_dir, base = server
+    payload = bytes(range(256)) * 20000
+    (srv_dir / "m.bin").write_bytes(payload)
+    dest = tmp_path / "models" / "vae" / "m.bin"
+    dest.parent.mkdir(parents=True)
+    # giả lập lần trước tải dở một nửa
+    dest.with_name("m.bin.part").write_bytes(payload[: len(payload) // 2])
+    job = Job("t", [])
+    step = Step("m", "m", "model")
+    download(f"{base}/m.bin", dest, step, job, hashlib.sha256(payload).hexdigest())
+    assert dest.read_bytes() == payload
+    assert not dest.with_name("m.bin.part").exists()
+
+    bad = tmp_path / "models" / "vae" / "bad.bin"
+    with pytest.raises(RuntimeError):
+        download(f"{base}/m.bin", bad, Step("b", "b", "model"), job, "0" * 64)
+    assert not bad.exists()
+
+
+def test_api_scan_and_local_only(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import config, main
+    root = make_comfy(tmp_path)
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(detect, "read_hardware", lambda d: hw())
+    monkeypatch.setattr(detect, "probe_server", lambda urls: None)
+    c = TestClient(main.app)
+    r = c.post("/api/setup/comfy-root", json={"path": str(tmp_path)})
+    assert r.status_code == 200, r.text
+    rep = c.get("/api/setup/scan").json()
+    assert rep["comfy"]["root"] == str(root.resolve())
+    assert rep["server"]["running"] is False
+    assert c.get("/").status_code == 200
+    # máy khác trong LAN không được bấm cài
+    c2 = TestClient(main.app, client=("192.168.1.20", 5000))
+    assert c2.post("/api/setup/install").status_code == 403
