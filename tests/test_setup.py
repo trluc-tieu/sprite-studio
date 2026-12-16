@@ -198,6 +198,7 @@ def test_tiers_block_and_disable(tmp_path):
     assert rep["support"]["blocked"] and rep["missing_gb"] == 0
     # RAM quá ít hoặc ổ không đủ chỗ: khoá
     assert scanner.scan(comfy, hw(ram=8))["support"]["blocked"]
+    assert not scanner.scan(comfy, hw(ram=15.7))["support"]["blocked"]
     assert scanner.scan(comfy, hw(disk=20))["support"]["blocked"]
     # 8 GB: thử nghiệm, có cảnh báo
     light = scanner.scan(comfy, hw(vram=8))

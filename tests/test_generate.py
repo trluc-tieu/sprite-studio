@@ -212,3 +212,5 @@ def test_api_character_and_jobs(tmp_path, monkeypatch):
     opts = c.get("/api/gen/options").json()
     assert any(a["key"] == "walk" for a in opts["actions"])
     assert c.get("/animate").status_code == 200
+    lan = TestClient(main.app, client=("192.168.1.20", 5000))
+    assert lan.delete("/api/gen/jobs/abc").status_code == 403

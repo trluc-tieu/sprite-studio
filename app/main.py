@@ -261,7 +261,7 @@ def api_gen_choose(job_id: str, body: ChooseIn):
     return {"ok": True}
 
 
-@app.delete("/api/gen/jobs/{job_id}")
+@app.delete("/api/gen/jobs/{job_id}", dependencies=[Depends(local_only)])
 def api_gen_delete(job_id: str):
     gen.delete(_job(job_id).id)
     return {"ok": True}

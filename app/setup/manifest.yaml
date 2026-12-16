@@ -45,7 +45,7 @@ profiles:
     note: "Máy quá yếu để chạy mô hình cho kết quả đúng. Hãy mở Sprite Studio của máy mạnh trong mạng LAN (http://<IP máy đó>:7860)."
 
 # Tối thiểu RAM (GB) để cho cài; dưới mức "recommended" chỉ cảnh báo
-min_ram_gb: 16
+min_ram_gb: 15     # máy lắp 16 GB thường chỉ báo khoảng 15,7 GB
 recommended_ram_gb: 30
 
 # RAM máy dưới mức này thì dùng text encoder fp8 thay vì fp16 (GB)
