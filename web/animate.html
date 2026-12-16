@@ -43,6 +43,15 @@
         <label>Số bản mỗi hành động<select id="variants"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
         <label>Độ dài video<select id="frames"><option value="17">Ngắn (17)</option><option value="33" selected>Vừa (33)</option><option value="49">Dài (49)</option></select></label>
         <label>Seed (để trống = ngẫu nhiên)<input id="seed" type="number" min="0"></label>
+        <label>Độ mượt<select id="smooth"><option value="normal">Tiêu chuẩn</option><option value="smooth" selected>Mượt (x2 frame)</option><option value="very_smooth">Rất mượt (x3 frame)</option></select></label>
+        <label id="hd-wrap">Kích thước HD<select id="hd-size"><option>384</option><option selected>512</option><option>768</option></select></label>
+      </div>
+      <div class="pose-box">
+        <div class="pose-head"><b>Tư thế bắt đầu</b>
+          <label class="inline"><input type="checkbox" id="use-source"> Dùng ảnh gốc</label></div>
+        <p class="sub">Animation bắt đầu từ ảnh này. Công cụ vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose).</p>
+        <div class="pose-stage" id="pose-stage"></div>
+        <button id="pose-btn" type="button">Tạo tư thế</button>
       </div>
       <button id="go" class="primary wide">Tạo animation</button>
       <p id="go-note" class="sub"></p>
@@ -53,6 +62,7 @@
     <div class="results-head">
       <h2 id="results-title">Kết quả</h2>
       <div class="row export" id="export" hidden>
+        <a id="viewer-link" class="btn" href="/viewer">Xem tổng hợp</a>
         <input id="res-dir" title="Đường dẫn trong dự án Godot">
         <button id="godot">Xuất Godot (.tres)</button>
       </div>

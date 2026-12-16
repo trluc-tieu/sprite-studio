@@ -6,12 +6,19 @@ Gồm hai trang:
 - **Tạo animation** (`/animate`): tạo nhân vật từ một ảnh, chọn hành động (đi, chạy, chém, niệm phép...), góc nhìn, số bản;
   công cụ xếp hàng chạy trên ComfyUI, hiện xem trước, cho chọn bản đẹp nhất và xuất **Godot SpriteFrames (.tres)**
   hoặc gói chung (từng frame PNG, sprite sheet + JSON kiểu Aseprite, GIF).
+  Trước khi tạo animation, công cụ vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose) bằng FLUX.2 klein;
+  có thể xem trước và vẽ lại tư thế này. Độ mượt x2/x3 tăng số frame sprite.
+- **Xem tổng hợp** (`/viewer`): xem từng animation to, có tua frame, đổi tốc độ, bóng frame trước, đường chân;
+  chế độ **Chuỗi** chạy nối các animation để xem độ liền mạch; **Sân thử** điều khiển nhân vật bằng phím
+  (←/→ đi, Shift chạy, W nhảy, J tấn công, K phép, H bị đánh, L gục).
 - **Thiết lập** (`/`): kiểm tra máy, báo thiếu, cài bổ sung.
 
 ## Chạy
 
 Windows: bấm đúp `run.bat`. Lần đầu nó tự tạo môi trường Python và cài thư viện, sau đó mở
 http://127.0.0.1:7860 trong trình duyệt. Cần Python 3.11 trở lên.
+
+Cập nhật bản mới từ GitHub: đóng cửa sổ `run.bat`, bấm đúp `update.bat`, rồi mở lại `run.bat`.
 
 Người khác trong mạng LAN vào bằng `http://<IP máy bạn>:7860`. Các nút cài đặt chỉ bấm được trên chính máy chạy công cụ.
 

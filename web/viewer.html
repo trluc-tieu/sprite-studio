@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprite Studio · Xem tổng hợp</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/viewer.css">
+</head>
+<body>
+<header>
+  <h1>Sprite Studio</h1>
+  <nav><a href="/animate" id="back">Tạo animation</a><a class="active" href="#">Xem tổng hợp</a><a href="/">Thiết lập</a></nav>
+  <span id="title" class="pill"></span>
+</header>
+<div class="vlayout">
+  <aside class="vpanel">
+    <div class="tabs">
+      <button data-mode="single" class="on">Từng animation</button>
+      <button data-mode="sequence">Chuỗi</button>
+      <button data-mode="play">Sân thử</button>
+    </div>
+    <ul id="anim-list" class="alist"></ul>
+    <p class="sub" id="empty" hidden>Nhân vật này chưa có animation nào xong.</p>
+    <div id="seq-opts" hidden>
+      <label>Số vòng mỗi animation lặp<select id="seq-loops"><option>1</option><option selected>2</option><option>3</option></select></label>
+      <p class="sub">Bấm vào từng animation để bật/tắt trong chuỗi. Chuỗi chạy theo thứ tự danh sách.</p>
+    </div>
+    <div id="play-help" hidden class="keys">
+      <div><kbd>←</kbd><kbd>→</kbd> hoặc <kbd>A</kbd><kbd>D</kbd> đi</div>
+      <div><kbd>Shift</kbd> + hướng: chạy</div>
+      <div><kbd>W</kbd>/<kbd>Space</kbd> nhảy · <kbd>J</kbd> tấn công · <kbd>K</kbd> phép</div>
+      <div><kbd>H</kbd> bị đánh · <kbd>L</kbd> gục ngã</div>
+      <p class="sub" id="key-map"></p>
+    </div>
+  </aside>
+  <main class="vmain">
+    <div class="stage-wrap" id="stage-wrap"><canvas id="cv"></canvas></div>
+    <div class="controls">
+      <button id="play">⏸</button>
+      <button id="prev" title="Frame trước">⏮</button>
+      <button id="next" title="Frame sau">⏭</button>
+      <span id="frame-info" class="sub"></span>
+      <label>Tốc độ <input id="speed" type="range" min="0.25" max="2" step="0.25" value="1"><span id="speed-v">1x</span></label>
+      <label>Phóng to <input id="zoom" type="range" min="0.5" max="8" step="0.5" value="2"></label>
+      <label>Nền <select id="bg">
+        <option value="checker">Caro</option><option value="dark">Tối</option><option value="light">Sáng</option>
+        <option value="green">Xanh lá</option><option value="scene" selected>Cảnh rừng</option></select></label>
+      <label class="inline"><input type="checkbox" id="onion"> Bóng frame trước</label>
+      <label class="inline"><input type="checkbox" id="guide"> Đường chân</label>
+    </div>
+  </main>
+</div>
+<script src="/static/viewer.js"></script>
+</body>
+</html>

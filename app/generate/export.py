@@ -54,7 +54,7 @@ def godot_zip(char: dict, jobs: list[GenJob], result_dir_fn, res_dir: str | None
     picked: dict[str, GenJob] = {}
     # mỗi hành động: bản đã chọn, nếu chưa chọn thì bản xong gần nhất
     for j in sorted(jobs, key=lambda j: j.created):
-        if j.status == "done" and (j.action not in picked or j.chosen or not picked[j.action].chosen):
+        if j.kind == "anim" and j.status == "done" and (j.action not in picked or j.chosen or not picked[j.action].chosen):
             picked[j.action] = j
     if not picked:
         raise ValueError("Nhân vật này chưa có animation nào xong")

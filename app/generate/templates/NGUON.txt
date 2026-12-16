@@ -1,0 +1,3 @@
+Các file *.api.json trong thư mục này lấy từ SpriteKiln (https://github.com/brunocpf/spritekiln,
+commit 864d188071ed45e6f673029d2bc7eb918e17edd7, thư mục workflows/api), giấy phép GPL-3.0.
+Ghim sẵn ở đây để bản cập nhật của SpriteKiln không làm hỏng công cụ.

@@ -70,9 +70,14 @@ class FakeComfy(BaseHTTPRequestHandler):
             p = json.loads(raw)["prompt"]
             pid = f"p{len(self.prompts)}"
             self.prompts[pid] = p
-            prefix = next(v["inputs"]["filename_prefix"] for v in p.values() if v["class_type"] == "SK_SavePixelArt")
-            sub, fname = prefix.rsplit("/", 1)
+            save = next(v["inputs"] for v in p.values() if v["class_type"] == "SK_SavePixelArt")
+            sub, fname = save["filename_prefix"].rsplit("/", 1)
             base = f"{fname}_00001"
+            FakeComfy.outputs = getattr(FakeComfy, "outputs", {})
+            if not save.get("as_animation", True):
+                self.files[(sub, base + ".png")] = png(FW, FH, (10, 200, 10, 255))
+                FakeComfy.outputs[pid] = {"32": {"images": [{"filename": base + "_x8.png", "subfolder": sub, "type": "output"}]}}
+                return self._json({"prompt_id": pid})
             meta = {"frames": {f"{fname} {i}.png": {"frame": {"x": i * FW, "y": 0, "w": FW, "h": FH}, "duration": 100}
                                for i in range(N_FRAMES)}, "meta": {"image": base + "_sheet.png"}}
             self.files[(sub, base + "_sheet.png")] = png(FW * N_FRAMES, FH)
@@ -127,6 +132,7 @@ def test_slugify_vietnamese():
 
 def test_build_fills_everything(tmp_path):
     tpl = make_template(tmp_path)
+    assert workflows.load_template("pixel", True)  # mẫu thật đã ghim trong repo
     g = workflows.build(tpl, image="sprite_studio/hero.png", subject="a knight", action="run", view="front view",
                         custom_motion="", style="hd", seed=42, prefix="sprite_studio/hero/run_1",
                         model_files={"umt5": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
@@ -145,8 +151,24 @@ def test_build_fills_everything(tmp_path):
                         style="pixel", seed=1, prefix="p", model_files={})
 
 
+def test_pose_graph_has_no_dangling_links():
+    for style in ("pixel", "hd"):
+        g = workflows.build_pose(workflows.load_edit_template(style), image="a.png", view="side view", style=style,
+                                 seed=3, prefix="p/x", model_files={"klein4b": "k.safetensors"})
+        ids = set(g)
+        assert sum(n["class_type"] == "LoadImage" for n in g.values()) == 1
+        for n in g.values():
+            for v in n["inputs"].values():
+                if isinstance(v, list):
+                    assert v[0] in ids
+        texts = [n["inputs"]["text"] for n in g.values() if n["class_type"] == "CLIPTextEncode" and isinstance(n["inputs"].get("text"), str)]
+        assert texts and all("Not a T-pose" in t and "side view" in t for t in texts)
+        assert [n for n in g.values() if n["class_type"] == "SK_SavePixelArt"][0]["inputs"]["filename_prefix"] == "p/x"
+        assert any(n["inputs"].get("unet_name") == "k.safetensors" for n in g.values())
+
+
 def test_full_flow_and_exports(tmp_path, comfy):
-    make_template(tmp_path / "cache")
+    FakeComfy.prompts.clear()
     q = GenQueue(tmp_path, lambda: comfy, lambda: {"umt5": "umt5_xxl_fp8_e4m3fn_scaled.safetensors"}, poll=0.05)
     q.lib.save_character("Hiệp sĩ", "a knight", "pixel", png(64, 64))
     with pytest.raises(ValueError):
@@ -161,6 +183,22 @@ def test_full_flow_and_exports(tmp_path, comfy):
     assert j.outputs["count"] == N_FRAMES and j.outputs["w"] == FW and j.outputs["fps"] == 10
     assert (q.result_dir(j) / "sheet.png").is_file() and (q.result_dir(j) / "f03.png").is_file()
     assert j.loop is True and js[2].loop is False
+    # job đầu tự vẽ tư thế side view trước, các job sau dùng lại: 1 lượt tư thế + 4 lượt animation
+    assert len(FakeComfy.prompts) == 5
+    assert (q.lib.char_dir("hiep_si") / "poses" / "side_view.png").is_file()
+    pose_prompts = [p for p in FakeComfy.prompts.values() if any(n["class_type"] == "ReferenceLatent" for n in p.values())]
+    assert len(pose_prompts) == 1
+    # vẽ lại tư thế theo yêu cầu
+    pj = q.submit_pose("hiep_si", "side view", "pixel", "a knight", seed=9)
+    deadline = time.time() + 10
+    while time.time() < deadline and pj.status != "done":
+        time.sleep(0.05)
+    assert pj.status == "done" and (q.result_dir(pj) / "pose.png").is_file()
+    assert all(x.kind == "anim" for x in q.list("hiep_si"))
+    assert [x.id for x in q.list("hiep_si", "pose")] == [pj.id]
+    # đổi ảnh gốc thì xoá ảnh tư thế cũ
+    q.lib.save_character("Hiệp sĩ", "a knight", "pixel", png(64, 64))
+    assert not (q.lib.char_dir("hiep_si") / "poses" / "side_view.png").exists()
 
     # chọn bản thứ hai của walk: bản đầu tự bỏ chọn
     q.set_chosen(js[0].id, True)
@@ -214,3 +252,38 @@ def test_api_character_and_jobs(tmp_path, monkeypatch):
     assert c.get("/animate").status_code == 200
     lan = TestClient(main.app, client=("192.168.1.20", 5000))
     assert lan.delete("/api/gen/jobs/abc").status_code == 403
+
+
+def test_smooth_and_hd_size_real_templates():
+    g = workflows.build(workflows.load_template("pixel", True), image="a.png", subject="s", action="idle",
+                        view="side view", custom_motion="", style="pixel", seed=1, prefix="p", model_files={},
+                        frames=49, smooth="very_smooth")
+    fs = [n for n in g.values() if n["class_type"] == "SK_FrameSelect"][0]
+    assert fs["inputs"]["count"] == 18                     # idle 6 frame x3
+    assert [n for n in g.values() if n["class_type"] == "SK_SavePixelArt"][0]["inputs"]["fps"] == 18.0
+    h = workflows.build(workflows.load_template("hd", False), image="a.png", subject="s", action="walk",
+                        view="side view", custom_motion="", style="hd", seed=1, prefix="p", model_files={},
+                        hd_size=768)
+    assert any(n["class_type"] == "PrimitiveInt" and n["inputs"]["value"] == 768 for n in h.values())
+
+
+def test_viewer_api(tmp_path, comfy):
+    from fastapi.testclient import TestClient
+    from app import main
+    q = GenQueue(tmp_path, lambda: comfy, lambda: {}, poll=0.05)
+    q.lib.save_character("Mèo", "a cat", "pixel", png(32, 32))
+    js = q.submit("meo", ["idle", "walk"], "side view", "pixel", "a cat", "", 1, 5, smooth="very_smooth")
+    assert all(j.frames == 49 for j in js)
+    deadline = time.time() + 10
+    while time.time() < deadline and any(j.status != "done" for j in js):
+        time.sleep(0.05)
+    old = main.gen
+    main.gen = q
+    try:
+        c = TestClient(main.app)
+        r = c.get("/api/characters/meo/anims").json()
+        assert {a["action"] for a in r["anims"]} == {"idle", "walk"}
+        assert all(len(a["frames"]) == N_FRAMES for a in r["anims"])
+        assert c.get("/viewer").status_code == 200
+    finally:
+        main.gen = old

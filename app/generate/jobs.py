@@ -18,6 +18,10 @@ from .comfy_client import ComfyClient, ComfyError
 ACTIVE = ("queued", "submitting", "waiting", "running", "saving")
 
 
+class Cancelled(Exception):
+    pass
+
+
 def slugify(text: str) -> str:
     t = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D"))
     t = "".join(c for c in t if not unicodedata.combining(c))
@@ -46,6 +50,10 @@ class GenJob:
     error: str | None = None
     chosen: bool = False
     outputs: dict = field(default_factory=dict)   # sheet, json, gif, frames[], fps, w, h, count
+    kind: str = "anim"              # anim | pose (vẽ lại tư thế/góc nhìn trước khi tạo animation)
+    use_pose: bool = True           # animation bắt đầu từ ảnh tư thế đã chuẩn bị thay vì ảnh gốc
+    smooth: str = "normal"          # normal | smooth | very_smooth
+    hd_size: int = 384
 
     def to_dict(self):
         return asdict(self)
@@ -83,8 +91,16 @@ class Library:
         if image:
             (d / "source.png").write_bytes(image)
             info["has_image"] = True
+            poses = d / "poses"          # ảnh gốc đổi: các ảnh tư thế cũ không còn đúng
+            if poses.is_dir():
+                for f in poses.glob("*.png"):
+                    f.unlink()
         (d / "character.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
         return info
+
+
+def pose_path(char_dir: Path, view: str) -> Path:
+    return char_dir / "poses" / f"{slugify(view)}.png"
 
 
 class GenQueue:
@@ -124,8 +140,29 @@ class GenQueue:
         tmp.replace(self.index)
 
     # ---------- thao tác ----------
+    def submit_pose(self, character: str, view: str, style: str, subject: str, seed: int | None = None) -> GenJob:
+        if not self.lib.get_character(character):
+            raise ValueError("Chưa có nhân vật này")
+        if view not in workflows.VIEW_TEXT:
+            raise ValueError("Góc nhìn này không cần chuẩn bị tư thế")
+        j = GenJob(id=uuid.uuid4().hex[:10], character=character, action="pose", view=view, style=style,
+                   seed=seed if seed is not None else int(time.time() * 1000) % 2**31, subject=subject,
+                   kind="pose", loop=False)
+        with self.lock:
+            self.jobs[j.id] = j
+        self._save()
+        self.wake.set()
+        return j
+
     def submit(self, character: str, actions: list[str], view: str, style: str, subject: str,
-               custom_motion: str, variants: int, seed: int | None, frames: int = 33) -> list[GenJob]:
+               custom_motion: str, variants: int, seed: int | None, frames: int = 33,
+               use_pose: bool = True, smooth: str = "normal", hd_size: int = 384) -> list[GenJob]:
+        if smooth not in workflows.SMOOTHNESS:
+            raise ValueError("Độ mượt không hợp lệ")
+        if hd_size not in workflows.HD_SIZES:
+            raise ValueError("Kích thước HD không hợp lệ")
+        if smooth == "very_smooth":
+            frames = max(frames, 49)     # đủ khung video để chọn x3 frame sprite
         if not self.lib.get_character(character):
             raise ValueError("Chưa có nhân vật này")
         if frames < 9 or frames > 81 or (frames - 1) % 4:
@@ -139,7 +176,8 @@ class GenQueue:
                 for v in range(max(1, min(variants, 4))):
                     j = GenJob(id=uuid.uuid4().hex[:10], character=character, action=a, view=view,
                                style=style, seed=base_seed + v * 7919, subject=subject,
-                               custom_motion=custom_motion, loop=workflows.ACTIONS[a][1], frames=frames)
+                               custom_motion=custom_motion, loop=workflows.ACTIONS[a][1], frames=frames,
+                               use_pose=use_pose and view in workflows.VIEW_TEXT, smooth=smooth, hd_size=hd_size)
                     self.jobs[j.id] = j
                     out.append(j)
         self._save()
@@ -185,12 +223,21 @@ class GenQueue:
                 d.rmdir()
         self._save()
 
+    def picked(self, character: str) -> dict[str, GenJob]:
+        """Mỗi hành động: bản đã chọn, nếu chưa chọn thì bản xong gần nhất."""
+        out: dict[str, GenJob] = {}
+        for j in sorted(self.list(character), key=lambda j: j.created):
+            if j.status == "done" and (j.action not in out or j.chosen or not out[j.action].chosen):
+                out[j.action] = j
+        return out
+
     def result_dir(self, j: GenJob) -> Path:
         return self.lib.char_dir(j.character) / "results" / j.id
 
-    def list(self, character: str | None = None) -> list[GenJob]:
+    def list(self, character: str | None = None, kind: str | None = "anim") -> list[GenJob]:
         with self.lock:
-            js = [j for j in self.jobs.values() if character is None or j.character == character]
+            js = [j for j in self.jobs.values() if (character is None or j.character == character)
+                  and (kind is None or j.kind == kind)]
         return sorted(js, key=lambda j: j.created, reverse=True)
 
     # ---------- chạy ----------
@@ -221,23 +268,14 @@ class GenQueue:
                     j.status, j.error, j.finished = "error", str(e), time.time()
             self._save()
 
-    def _run(self, j: GenJob, c: ComfyClient):
-        j.status, j.started = "submitting", time.time()
-        src = self.lib.char_dir(j.character) / "source.png"
-        image = c.upload_image(src.read_bytes(), f"{j.character}.png")
-        tpl = workflows.load_template(self.cache_dir, j.style, j.loop)
-        prefix = f"sprite_studio/{j.character}/{j.action.split()[0].replace('/', '')}_{j.id}"
-        g = workflows.build(tpl, image=image, subject=j.subject, action=j.action, view=j.view,
-                            custom_motion=j.custom_motion, style=j.style, seed=j.seed, prefix=prefix,
-                            model_files=self.model_files_fn(), frames=j.frames)
-        if j.status == "cancelled":
-            return
-        j.prompt_id = c.queue(g)
+    def _wait(self, j: GenJob, c: ComfyClient, prompt: dict) -> dict:
+        """Gửi workflow lên ComfyUI và chờ xong; trả về mục history."""
+        j.prompt_id = c.queue(prompt)
         j.status = "waiting"
         self._save()
         while True:
             if j.status == "cancelled":
-                return
+                raise Cancelled()
             h = c.history(j.prompt_id)
             if h:
                 st = h.get("status", {})
@@ -246,12 +284,59 @@ class GenQueue:
                             if m[0] == "execution_error"]
                     raise ComfyError("ComfyUI báo lỗi khi chạy: " + ("; ".join(msgs) or "không rõ"))
                 if st.get("completed", True):
-                    break
+                    return h
             pos = c.queue_position(j.prompt_id)
             j.position = pos
             if pos == 0:
                 j.status = "running"
             time.sleep(self.poll)
+
+    def _make_pose(self, j: GenJob, c: ComfyClient, seed: int) -> Path:
+        """Vẽ lại nhân vật đúng góc nhìn, dáng đứng tự nhiên; lưu vào poses/<góc nhìn>.png."""
+        src = self.lib.char_dir(j.character) / "source.png"
+        image = c.upload_image(src.read_bytes(), f"{j.character}.png")
+        g = workflows.build_pose(workflows.load_edit_template(j.style), image=image, view=j.view, style=j.style,
+                                 seed=seed, prefix=f"sprite_studio/{j.character}/pose_{j.id}",
+                                 model_files=self.model_files_fn())
+        h = self._wait(j, c, g)
+        ref = next((im for out in h.get("outputs", {}).values() for im in out.get("images", [])), None)
+        if not ref:
+            raise ComfyError("Không thấy ảnh tư thế trong kết quả của ComfyUI")
+        base = re.sub(r"(_x\d+)?\.png$", "", ref["filename"])
+        data = c.view(base + ".png", ref.get("subfolder", ""))
+        out = pose_path(self.lib.char_dir(j.character), j.view)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(data)
+        return out
+
+    def _run(self, j: GenJob, c: ComfyClient):
+        j.status, j.started = "submitting", time.time()
+        try:
+            if j.kind == "pose":
+                p = self._make_pose(j, c, j.seed)
+                d = self.result_dir(j)
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "pose.png").write_bytes(p.read_bytes())
+                j.outputs = {"image": "pose.png"}
+                j.status, j.finished, j.position = "done", time.time(), None
+                return
+            start = self.lib.char_dir(j.character) / "source.png"
+            if j.use_pose:
+                start = pose_path(self.lib.char_dir(j.character), j.view)
+                if not start.is_file():          # chưa có ảnh tư thế cho góc nhìn này: tạo trước
+                    j.status = "submitting"
+                    start = self._make_pose(j, c, j.seed)
+                    j.status = "submitting"
+            image = c.upload_image(start.read_bytes(), f"{j.character}_{slugify(j.view)}.png")
+            tpl = workflows.load_template(j.style, j.loop)
+            prefix = f"sprite_studio/{j.character}/{slugify(j.action)}_{j.id}"
+            g = workflows.build(tpl, image=image, subject=j.subject, action=j.action, view=j.view,
+                                custom_motion=j.custom_motion, style=j.style, seed=j.seed, prefix=prefix,
+                                model_files=self.model_files_fn(), frames=j.frames, smooth=j.smooth,
+                                hd_size=j.hd_size)
+            h = self._wait(j, c, g)
+        except Cancelled:
+            return
         j.status = "saving"
         j.outputs = self._collect(j, c, h)
         j.status, j.finished, j.position = "done", time.time(), None

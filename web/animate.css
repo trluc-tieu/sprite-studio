@@ -35,3 +35,10 @@ form .row { margin-top:12px; }
 .res .acts { display:flex; gap:6px; padding:0 10px 10px; flex-wrap:wrap; }
 .res .acts button, .res .acts a { font-size:12px; padding:4px 8px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink); text-decoration:none; cursor:pointer; }
 .res .err { color:var(--bad); padding:0 10px 8px; font-size:12px; word-break:break-word; }
+.pose-box { margin-top:14px; padding:10px; border:1px dashed var(--line); border-radius:10px; }
+.pose-head { display:flex; align-items:center; justify-content:space-between; }
+label.inline { flex-direction:row; align-items:center; gap:6px; margin:0; }
+.pose-stage { margin:8px 0; min-height:60px; display:flex; align-items:center; justify-content:center; border-radius:8px;
+  background:repeating-conic-gradient(#d9d9d9 0 25%, #f4f4f4 0 50%) 0 0/16px 16px; color:#555; font-size:13px; text-align:center; padding:6px; }
+.pose-stage img { max-width:100%; max-height:200px; image-rendering:pixelated; }
+a.btn { padding:8px 16px; border-radius:8px; border:1px solid var(--accent); color:var(--accent); text-decoration:none; font-weight:600; }

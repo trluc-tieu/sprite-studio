@@ -17,7 +17,7 @@ from . import config
 from .setup import detect, scan as scanner
 from .setup.installer import JobManager
 from .generate import export, workflows
-from .generate.jobs import GenQueue, slugify
+from .generate.jobs import GenQueue, pose_path, slugify
 
 ROOT = Path(__file__).resolve().parent.parent
 app = FastAPI(title="Sprite Studio")
@@ -219,6 +219,9 @@ class GenIn(BaseModel):
     variants: int = 1
     seed: int | None = None
     frames: int = 33
+    use_pose: bool = True
+    smooth: str = "smooth"
+    hd_size: int = 512
 
 
 @app.post("/api/gen/jobs")
@@ -227,15 +230,56 @@ def api_gen_submit(body: GenIn):
         raise HTTPException(400, "Thiếu hoặc sai tham số")
     try:
         js = gen.submit(body.character, body.actions, body.view, body.style, body.subject,
-                        body.custom_motion, body.variants, body.seed, body.frames)
+                        body.custom_motion, body.variants, body.seed, body.frames, body.use_pose,
+                        body.smooth, body.hd_size)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return [j.to_dict() for j in js]
 
 
 @app.get("/api/gen/jobs")
-def api_gen_jobs(character: str | None = None):
-    return [j.to_dict() for j in gen.list(character)]
+def api_gen_jobs(character: str | None = None, kind: str = "anim"):
+    return [j.to_dict() for j in gen.list(character, kind)]
+
+
+@app.get("/api/characters/{slug}/anims")
+def api_char_anims(slug: str):
+    """Animation dùng để xem tổng hợp: mỗi hành động một bản (đã chọn hoặc mới nhất)."""
+    char = gen.lib.get_character(slugify(slug))
+    if not char:
+        raise HTTPException(404, "Không có nhân vật này")
+    out = []
+    for action, j in gen.picked(char["slug"]).items():
+        o = j.outputs
+        out.append({"action": action, "label": workflows.ACTIONS.get(action, (action,))[0], "job": j.id,
+                    "loop": j.loop, "fps": o.get("fps", 10), "frames": o.get("frames", []), "w": o.get("w"),
+                    "h": o.get("h"), "chosen": j.chosen})
+    return {"character": char, "anims": out}
+
+
+class PoseIn(BaseModel):
+    view: str
+    seed: int | None = None
+
+
+@app.post("/api/characters/{slug}/pose")
+def api_pose(slug: str, body: PoseIn):
+    char = gen.lib.get_character(slugify(slug))
+    if not char:
+        raise HTTPException(404, "Không có nhân vật này")
+    try:
+        j = gen.submit_pose(char["slug"], body.view, char["style"], char.get("subject", ""), body.seed)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return j.to_dict()
+
+
+@app.get("/api/characters/{slug}/pose")
+def api_pose_image(slug: str, view: str):
+    f = pose_path(gen.lib.char_dir(slugify(slug)), view)
+    if not f.is_file():
+        raise HTTPException(404, "Chưa có ảnh tư thế cho góc nhìn này")
+    return FileResponse(f, headers={"Cache-Control": "no-store"})
 
 
 def _job(job_id: str):
@@ -269,7 +313,7 @@ def api_gen_delete(job_id: str):
 
 @app.get("/api/gen/jobs/{job_id}/file/{name}")
 def api_gen_file(job_id: str, name: str):
-    if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|f\d{2,3}\.png)", name):
+    if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|pose\.png|f\d{2,3}\.png)", name):
         raise HTTPException(404)
     f = gen.result_dir(_job(job_id)) / name
     if not f.is_file():
@@ -312,6 +356,11 @@ def index():
 @app.get("/animate")
 def animate_page():
     return FileResponse(ROOT / "web" / "animate.html")
+
+
+@app.get("/viewer")
+def viewer_page():
+    return FileResponse(ROOT / "web" / "viewer.html")
 
 
 def main():

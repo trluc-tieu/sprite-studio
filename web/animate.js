@@ -1,6 +1,6 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-let opts = null, chars = [], current = null, jobs = [], timer = null;
+let opts = null, chars = [], current = null, jobs = [], poseJobs = [], timer = null, poseVer = Date.now();
 const STATUS = { queued: "Đang chờ", submitting: "Gửi lên ComfyUI", waiting: "Trong hàng đợi ComfyUI", running: "Đang tạo",
   saving: "Đang lưu", done: "Xong", error: "Lỗi", cancelled: "Đã huỷ" };
 
@@ -34,6 +34,8 @@ async function init() {
   });
   $("#view").innerHTML = opts.views.map((v) => `<option>${esc(v)}</option>`).join("");
   ["#variants", "#frames"].forEach((s) => $(s).addEventListener("change", note));
+  $("#view").addEventListener("change", renderPose);
+  $("#use-source").addEventListener("change", renderPose);
   await loadChars();
   const want = new URLSearchParams(location.search).get("c") || localStorage.getItem("ss_char");
   if (want && chars.some((c) => c.slug === want)) select(want); else if (chars.length) select(chars[0].slug); else showForm();
@@ -59,6 +61,8 @@ function select(slug) {
   $("#char-form").hidden = true;
   $("#gen-panel").hidden = false;
   $("#export").hidden = false;
+  $("#viewer-link").href = `/viewer?c=${encodeURIComponent(slug)}`;
+  $("#hd-wrap").hidden = current.style !== "hd";
   $("#res-dir").value = localStorage.getItem("ss_res_" + slug) || `res://sprites/${slug}`;
   $("#char-info").innerHTML = `<img class="src" src="/api/characters/${esc(slug)}/image?t=${Date.now()}" alt="">
     <p class="sub">${esc(current.style === "hd" ? "HD vẽ tay" : "Pixel art")} · ${esc(current.subject || "chưa có mô tả")}</p>`;
@@ -91,7 +95,7 @@ function picked() { return [...document.querySelectorAll("#actions input:checked
 
 function note() {
   const n = picked().length * +$("#variants").value;
-  const per = { 17: 2.5, 33: 4, 49: 6 }[$("#frames").value] || 4;
+  const per = ({ 17: 2.5, 33: 4, 49: 6 }[$("#frames").value] || 4) + 0.3;
   $("#go-note").textContent = n ? `${n} lượt tạo, ước khoảng ${Math.round(n * per)} phút trên RTX 5070.` : "Chọn ít nhất một hành động.";
 }
 
@@ -101,6 +105,7 @@ $("#go").addEventListener("click", async () => {
   if (actions.includes("custom") && !$("#custom").value.trim()) return alert("Hãy mô tả chuyển động tự chọn.");
   const body = { character: current.slug, actions, view: $("#view").value, style: current.style,
     subject: current.subject, custom_motion: $("#custom").value.trim(), variants: +$("#variants").value,
+    use_pose: !$("#use-source").checked, smooth: $("#smooth").value, hd_size: +$("#hd-size").value,
     frames: +$("#frames").value, seed: $("#seed").value === "" ? null : +$("#seed").value };
   try {
     await api("/api/gen/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -151,8 +156,52 @@ function render() {
 
 async function refresh() {
   if (!current) return;
-  try { jobs = await api(`/api/gen/jobs?character=${encodeURIComponent(current.slug)}`); render(); } catch (e) { /* thử lại lần sau */ }
+  try {
+    const q = encodeURIComponent(current.slug);
+    const [a, p] = await Promise.all([api(`/api/gen/jobs?character=${q}`), api(`/api/gen/jobs?character=${q}&kind=pose`)]);
+    const wasBusy = poseBusy();
+    jobs = a; poseJobs = p;
+    if (wasBusy && !poseBusy()) poseVer = Date.now();
+    render(); renderPose();
+  } catch (e) { /* thử lại lần sau */ }
 }
+
+const NEEDS_POSE = ["side view", "front view", "three-quarter view", "top-down view", "isometric view"];
+function poseBusy() {
+  const v = $("#view").value;
+  return poseJobs.find((j) => j.view === v && ["queued", "submitting", "waiting", "running", "saving"].includes(j.status));
+}
+
+function renderPose() {
+  if (!current) return;
+  const v = $("#view").value, stage = $("#pose-stage"), btn = $("#pose-btn");
+  const useSrc = $("#use-source").checked || !NEEDS_POSE.includes(v);
+  btn.hidden = useSrc;
+  if (useSrc) { stage.innerHTML = `<img src="/api/characters/${esc(current.slug)}/image" alt="">`; return; }
+  const busy = poseBusy();
+  const lastErr = poseJobs.find((j) => j.view === v && j.status === "error");
+  if (busy) {
+    stage.textContent = `Đang vẽ tư thế ${v}… (${STATUS[busy.status] || busy.status})`;
+    btn.disabled = true;
+    return;
+  }
+  btn.disabled = false;
+  const img = new Image();
+  img.onload = () => { stage.innerHTML = ""; stage.appendChild(img); btn.textContent = "Vẽ lại tư thế"; };
+  img.onerror = () => {
+    stage.innerHTML = lastErr ? `<span class="error">${esc(lastErr.error)}</span>` : "Chưa có. Bấm Tạo tư thế để xem trước, hoặc cứ tạo animation, công cụ sẽ tự vẽ.";
+    btn.textContent = "Tạo tư thế";
+  };
+  img.src = `/api/characters/${esc(current.slug)}/pose?view=${encodeURIComponent(v)}&t=${poseVer}`;
+}
+
+$("#pose-btn").addEventListener("click", async () => {
+  try {
+    await api(`/api/characters/${encodeURIComponent(current.slug)}/pose`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ view: $("#view").value }) });
+    refresh();
+  } catch (err) { alert(err.message); }
+});
 
 $("#groups").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-act]");

@@ -5,9 +5,7 @@ import copy
 import json
 from pathlib import Path
 
-from ..setup import installer
-
-SPRITEKILN_REPO = "brunocpf/spritekiln"
+TEMPLATE_DIR = Path(__file__).with_name("templates")
 
 # Danh sách hành động: khớp với ACTIONS trong node SK_AnimationPreset của SpriteKiln.
 # (tên tiếng Việt, có lặp hay không)
@@ -50,7 +48,26 @@ ACTIONS = {
     "custom": ("Tự mô tả", True),
 }
 
+# (số frame sprite, fps) mặc định của từng hành động, khớp ACTIONS trong SpriteKiln
+TIMING = {
+    "idle": (6, 6), "walk": (8, 10), "run": (8, 12), "sword slash": (6, 12), "attack combo (3 hits)": (12, 12),
+    "attack (thrust / stab)": (6, 12), "attack (ranged)": (6, 10), "kick": (6, 12), "cast spell": (8, 10),
+    "charge up": (8, 10), "crouch": (4, 10), "crouch idle": (4, 6), "block / guard": (4, 10), "dodge roll": (8, 14),
+    "dash": (6, 14), "slide": (6, 12), "jump": (8, 10), "climb": (6, 10), "hurt": (4, 8), "death": (8, 8),
+    "victory / emote": (8, 8), "creature idle (breathe)": (6, 6), "slime bounce": (6, 10), "wing flap / fly": (6, 10),
+    "slither / crawl": (8, 10), "monster attack (bite / claw)": (6, 12), "roar": (8, 10),
+    "fire / torch flicker": (6, 10), "sway (tree / grass / banner)": (8, 8), "water flow / waterfall": (8, 10),
+    "chest / door opening": (6, 10), "coin / item spin": (8, 12), "hover / float": (6, 8), "glow pulse": (6, 8),
+    "explode / break": (8, 12), "custom": (8, 10),
+}
+
+# độ mượt: nhân số frame sprite và fps (giữ nguyên thời lượng)
+SMOOTHNESS = {"normal": 1, "smooth": 2, "very_smooth": 3}
+HD_SIZES = (384, 512, 768)
+
 VIEWS = ["side view", "front view", "three-quarter view", "top-down view", "isometric view", "keep facing direction"]
+
+EDIT_TEMPLATES = {"pixel": "04_edit_pixel_art.api.json", "hd": "23_hd_edit.api.json"}
 
 TEMPLATES = {
     ("pixel", False): "10_animate_sprite.api.json",
@@ -66,29 +83,118 @@ MODEL_DEFAULTS = {
     "umt5": "umt5_xxl_fp16.safetensors",
     "wan21_vae": "wan_2.1_vae.safetensors",
     "birefnet": "birefnet.safetensors",
+    "klein4b": "flux-2-klein-4b.safetensors",
+    "qwen3_4b": "qwen_3_4b.safetensors",
+    "flux2_vae": "flux2-vae.safetensors",
+}
+
+VIEW_TEXT = {
+    "side view": "a side view, facing right (profile)",
+    "front view": "a front view, facing the viewer",
+    "three-quarter view": "a three-quarter view, facing front-right",
+    "top-down view": "a top-down game view",
+    "isometric view": "an isometric view, facing front-right",
 }
 
 
-def spritekiln_dir(cache_dir: Path) -> Path:
-    """Thư mục mã nguồn SpriteKiln (tải về nếu chưa có) để đọc mẫu workflow API."""
-    d = cache_dir / SPRITEKILN_REPO.replace("/", "__")
-    if not (d / "workflows" / "api").is_dir():
-        job = installer.Job("wf", [])
-        installer._fetch_repo(SPRITEKILN_REPO, "main", d, job)
-    return d
+def pose_prompt(view: str, style: str) -> str:
+    art = "pixel art style, same outline" if style == "pixel" else "hand-painted art style"
+    return (f"Redraw the character in image 1 in {VIEW_TEXT.get(view, view)}, standing in a natural relaxed ready "
+            "stance: arms lowered and relaxed at the sides, legs slightly apart, weight balanced. Not a T-pose, "
+            "arms are not stretched out. Keep exactly the same character design, outfit, colors, proportions, "
+            f"size and {art}. Full body, centered, plain gray background.")
 
 
-def load_template(cache_dir: Path, style: str, loop: bool) -> dict:
-    f = spritekiln_dir(cache_dir) / "workflows" / "api" / TEMPLATES[(style, loop)]
-    return json.loads(f.read_text(encoding="utf-8"))
+def _read(name: str) -> dict:
+    return json.loads((TEMPLATE_DIR / name).read_text(encoding="utf-8"))
+
+
+def load_template(style: str, loop: bool) -> dict:
+    return _read(TEMPLATES[(style, loop)])
+
+
+def load_edit_template(style: str) -> dict:
+    return _read(EDIT_TEMPLATES[style])
 
 
 def _nodes(g: dict, cls: str) -> list[dict]:
     return [n for n in g.values() if n["class_type"] == cls]
 
 
+def _rename_models(g: dict, model_files: dict[str, str]) -> None:
+    rename = {MODEL_DEFAULTS[k]: v for k, v in model_files.items() if k in MODEL_DEFAULTS and v}
+    for n in g.values():
+        for key in ("unet_name", "clip_name", "vae_name", "lora_name", "bg_removal_name"):
+            val = n["inputs"].get(key)
+            if isinstance(val, str) and val in rename:
+                n["inputs"][key] = rename[val]
+
+
+def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, prefix: str,
+               model_files: dict[str, str]) -> dict:
+    """Vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose) bằng FLUX.2 klein, trước khi tạo animation.
+    Dùng mẫu chỉnh sửa của SpriteKiln, bỏ ảnh tham chiếu thứ hai."""
+    g = copy.deepcopy(template)
+    loads = [k for k, n in g.items() if n["class_type"] == "LoadImage"]
+    main_id, extra = loads[0], set(loads[1:])
+    # ReferenceLatent nhận latent của ảnh tham chiếu thì nối tắt (bỏ qua); node khác phụ thuộc ảnh đó thì bỏ
+    skip_to: dict[str, list] = {}
+    changed = True
+    while changed:
+        changed = False
+        for k, n in g.items():
+            if k in extra or k in skip_to:
+                continue
+            deps = {key: v for key, v in n["inputs"].items() if isinstance(v, list)}
+            if n["class_type"] == "ReferenceLatent" and deps.get("latent", [None])[0] in extra:
+                skip_to[k] = n["inputs"]["conditioning"]
+                changed = True
+            elif any(v[0] in extra for v in deps.values()):
+                extra.add(k)
+                changed = True
+    for k in extra | set(skip_to):
+        g.pop(k, None)
+    for n in g.values():
+        for key, v in n["inputs"].items():
+            while isinstance(v, list) and v[0] in skip_to:
+                v = skip_to[v[0]]
+            n["inputs"][key] = v
+    # giữ một node lưu: bản khoá palette theo ảnh gốc (pixel) hoặc bản HD
+    saves = [k for k, n in g.items() if n["class_type"] == "SK_SavePixelArt"]
+    keep = next((k for k in saves if "locked" in g[k]["inputs"].get("filename_prefix", "")), saves[-1])
+    for k in saves:
+        if k != keep:
+            g.pop(k)
+    _prune(g)
+    g[main_id]["inputs"]["image"] = image
+    for n in _nodes(g, "CLIPTextEncode"):
+        if isinstance(n["inputs"].get("text"), str):
+            n["inputs"]["text"] = pose_prompt(view, style)
+    for n in _nodes(g, "RandomNoise"):
+        n["inputs"]["noise_seed"] = seed
+    g[keep]["inputs"]["filename_prefix"] = prefix
+    _rename_models(g, model_files)
+    return g
+
+
+def _prune(g: dict) -> None:
+    """Bỏ node không dẫn tới node lưu nào (để ComfyUI không chạy thừa)."""
+    outputs = {k for k, n in g.items() if n["class_type"] in ("SK_SavePixelArt", "SaveAnimatedWEBP")}
+    need, stack = set(), list(outputs)
+    while stack:
+        k = stack.pop()
+        if k in need or k not in g:
+            continue
+        need.add(k)
+        stack += [v[0] for v in g[k]["inputs"].values() if isinstance(v, list)]
+    for k in list(g):
+        if k not in need:
+            g.pop(k)
+
+
 def build(template: dict, *, image: str, subject: str, action: str, view: str, custom_motion: str,
-          style: str, seed: int, prefix: str, model_files: dict[str, str], frames: int = 33) -> dict:
+          style: str, seed: int, prefix: str, model_files: dict[str, str], frames: int = 33,
+          smooth: str = "normal", hd_size: int = 384) -> dict:
     """Trả về workflow đã điền. model_files: id mô hình -> tên file như ComfyUI thấy (vd. 'x.gguf')."""
     if action not in ACTIONS:
         raise ValueError(f"Hành động không hợp lệ: {action}")
@@ -106,13 +212,20 @@ def build(template: dict, *, image: str, subject: str, action: str, view: str, c
             n["inputs"]["value"] = frames
     for n in _nodes(g, "KSamplerAdvanced"):
         n["inputs"]["noise_seed"] = seed
-    # tên mô hình: thay tên mặc định của mẫu bằng file thật trên máy
-    rename = {MODEL_DEFAULTS[k]: v for k, v in model_files.items() if k in MODEL_DEFAULTS and v}
-    for n in g.values():
-        for key in ("unet_name", "clip_name", "vae_name", "lora_name", "bg_removal_name"):
-            val = n["inputs"].get(key)
-            if isinstance(val, str) and val in rename:
-                n["inputs"][key] = rename[val]
+    mult = SMOOTHNESS.get(smooth, 1)
+    if mult > 1:
+        count, fps = TIMING.get(action, (8, 10))
+        for n in _nodes(g, "SK_FrameSelect"):
+            n["inputs"]["count"] = min(count * mult, frames - 2)
+        for n in _nodes(g, "SK_SavePixelArt"):
+            n["inputs"]["fps"] = float(fps * mult)
+    if style == "hd" and hd_size in HD_SIZES:
+        for n in _nodes(g, "SK_HDCutout"):
+            if isinstance(n["inputs"].get("out_long_side"), list):
+                src = g.get(n["inputs"]["out_long_side"][0])
+                if src and src["class_type"] == "PrimitiveInt":
+                    src["inputs"]["value"] = hd_size
+    _rename_models(g, model_files)
     for n in _nodes(g, "SK_SavePixelArt"):
         n["inputs"]["filename_prefix"] = prefix
     for n in _nodes(g, "SaveAnimatedWEBP"):
