@@ -1,0 +1,182 @@
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let opts = null, chars = [], current = null, jobs = [], timer = null;
+const STATUS = { queued: "Đang chờ", submitting: "Gửi lên ComfyUI", waiting: "Trong hàng đợi ComfyUI", running: "Đang tạo",
+  saving: "Đang lưu", done: "Xong", error: "Lỗi", cancelled: "Đã huỷ" };
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+
+async function init() {
+  opts = await api("/api/gen/options");
+  const st = $("#comfy-state");
+  st.textContent = opts.comfy_url ? "ComfyUI đang chạy" : "ComfyUI chưa chạy";
+  st.className = "pill " + (opts.comfy_url ? "ok" : "bad");
+  if (!opts.animation_ok || !opts.ready) {
+    const w = document.createElement("div");
+    w.className = "warn";
+    w.innerHTML = !opts.animation_ok
+      ? `Máy này ở mức "${esc(opts.support.label)}", không tạo animation được. ${esc(opts.support.note || "")}`
+      : `Còn thiếu node hoặc mô hình. Vào <a href="/">Thiết lập</a> để cài bổ sung.`;
+    document.querySelector(".results").prepend(w);
+    if (!opts.animation_ok) $("#go").disabled = true;
+  }
+  $("#actions").innerHTML = opts.actions.map((a) =>
+    `<label title="${esc(a.key)}${a.loop ? " (lặp)" : ""}"><input type="checkbox" value="${esc(a.key)}">${esc(a.label)}</label>`).join("");
+  $("#actions").addEventListener("change", (e) => {
+    e.target.parentElement.classList.toggle("on", e.target.checked);
+    $("#custom-wrap").hidden = !$('#actions input[value="custom"]').checked;
+    note();
+  });
+  $("#view").innerHTML = opts.views.map((v) => `<option>${esc(v)}</option>`).join("");
+  ["#variants", "#frames"].forEach((s) => $(s).addEventListener("change", note));
+  await loadChars();
+  const want = new URLSearchParams(location.search).get("c") || localStorage.getItem("ss_char");
+  if (want && chars.some((c) => c.slug === want)) select(want); else if (chars.length) select(chars[0].slug); else showForm();
+}
+
+async function loadChars() {
+  chars = await api("/api/characters");
+  $("#char-select").innerHTML = chars.map((c) => `<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join("") +
+    `<option value="__new">+ Nhân vật mới…</option>`;
+}
+
+function showForm() {
+  $("#char-select").value = "__new";
+  $("#char-form").hidden = false;
+  $("#char-info").innerHTML = "";
+  $("#gen-panel").hidden = true;
+}
+
+function select(slug) {
+  current = chars.find((c) => c.slug === slug);
+  localStorage.setItem("ss_char", slug);
+  $("#char-select").value = slug;
+  $("#char-form").hidden = true;
+  $("#gen-panel").hidden = false;
+  $("#export").hidden = false;
+  $("#res-dir").value = localStorage.getItem("ss_res_" + slug) || `res://sprites/${slug}`;
+  $("#char-info").innerHTML = `<img class="src" src="/api/characters/${esc(slug)}/image?t=${Date.now()}" alt="">
+    <p class="sub">${esc(current.style === "hd" ? "HD vẽ tay" : "Pixel art")} · ${esc(current.subject || "chưa có mô tả")}</p>`;
+  $("#results-title").textContent = `Kết quả: ${current.name}`;
+  refresh();
+  clearInterval(timer);
+  timer = setInterval(refresh, 2500);
+}
+
+$("#char-select").addEventListener("change", (e) => (e.target.value === "__new" ? showForm() : select(e.target.value)));
+$("#char-cancel").addEventListener("click", () => (current ? select(current.slug) : null));
+$('#char-form input[name="image"]').addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  const img = $("#char-preview");
+  if (f) { img.src = URL.createObjectURL(f); img.hidden = false; } else img.hidden = true;
+});
+$("#char-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#char-error").textContent = "";
+  try {
+    const c = await api("/api/characters", { method: "POST", body: new FormData(e.target) });
+    await loadChars();
+    e.target.reset();
+    $("#char-preview").hidden = true;
+    select(c.slug);
+  } catch (err) { $("#char-error").textContent = err.message; }
+});
+
+function picked() { return [...document.querySelectorAll("#actions input:checked")].map((i) => i.value); }
+
+function note() {
+  const n = picked().length * +$("#variants").value;
+  const per = { 17: 2.5, 33: 4, 49: 6 }[$("#frames").value] || 4;
+  $("#go-note").textContent = n ? `${n} lượt tạo, ước khoảng ${Math.round(n * per)} phút trên RTX 5070.` : "Chọn ít nhất một hành động.";
+}
+
+$("#go").addEventListener("click", async () => {
+  const actions = picked();
+  if (!actions.length) return note();
+  if (actions.includes("custom") && !$("#custom").value.trim()) return alert("Hãy mô tả chuyển động tự chọn.");
+  const body = { character: current.slug, actions, view: $("#view").value, style: current.style,
+    subject: current.subject, custom_motion: $("#custom").value.trim(), variants: +$("#variants").value,
+    frames: +$("#frames").value, seed: $("#seed").value === "" ? null : +$("#seed").value };
+  try {
+    await api("/api/gen/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    document.querySelectorAll("#actions input:checked").forEach((i) => { i.checked = false; i.parentElement.classList.remove("on"); });
+    note();
+    refresh();
+  } catch (err) { alert(err.message); }
+});
+
+function elapsed(j) {
+  const end = j.finished || Date.now() / 1000;
+  const s = Math.max(0, Math.round(end - (j.started || j.created)));
+  return s >= 60 ? `${Math.floor(s / 60)} phút ${s % 60}s` : `${s}s`;
+}
+
+function card(j) {
+  const f = (n) => `/api/gen/jobs/${j.id}/file/${n}`;
+  let stage;
+  if (j.status === "done") stage = `<img src="${f(j.outputs.gif ? "preview.gif" : "sheet.png")}" alt="">`;
+  else {
+    const pos = j.status === "queued" && j.position ? ` · còn ${j.position} lượt trước` : "";
+    stage = `<div class="wait">${esc(STATUS[j.status] || j.status)}${pos}<br>${["running", "waiting", "submitting", "saving"].includes(j.status) ? elapsed(j) : ""}</div>`;
+  }
+  const info = j.status === "done"
+    ? `${j.outputs.count} frame · ${j.outputs.w}×${j.outputs.h} · ${j.outputs.fps} fps · ${elapsed(j)}`
+    : `${esc(STATUS[j.status] || j.status)}`;
+  const acts = [];
+  if (j.status === "done") {
+    acts.push(`<button data-act="choose" data-id="${j.id}">${j.chosen ? "★ Đã chọn" : "☆ Chọn bản này"}</button>`);
+    acts.push(`<a href="/api/gen/jobs/${j.id}/zip">Tải zip</a>`);
+    acts.push(`<a href="${f("sheet.png")}" target="_blank">Sheet</a>`);
+  }
+  if (["queued", "submitting", "waiting", "running"].includes(j.status)) acts.push(`<button data-act="cancel" data-id="${j.id}">Huỷ</button>`);
+  else acts.push(`<button data-act="delete" data-id="${j.id}">Xoá</button>`);
+  const err = j.error ? `<div class="err">${esc(j.error)}</div>` : "";
+  return `<div class="res ${j.chosen ? "chosen" : ""}"><div class="stage">${stage}</div>
+    <div class="meta">${info} · seed ${j.seed}<br>${esc(j.view)}</div>${err}<div class="acts">${acts.join("")}</div></div>`;
+}
+
+function render() {
+  const labels = Object.fromEntries(opts.actions.map((a) => [a.key, a.label]));
+  const by = {};
+  for (const j of jobs) (by[j.action] ||= []).push(j);
+  $("#results-hint").textContent = jobs.length ? "" : "Chưa có animation nào. Chọn hành động bên trái rồi bấm Tạo.";
+  $("#groups").innerHTML = Object.entries(by).map(([a, list]) =>
+    `<div class="group"><h3>${esc(labels[a] || a)}</h3><div class="cards">${list.map(card).join("")}</div></div>`).join("");
+}
+
+async function refresh() {
+  if (!current) return;
+  try { jobs = await api(`/api/gen/jobs?character=${encodeURIComponent(current.slug)}`); render(); } catch (e) { /* thử lại lần sau */ }
+}
+
+$("#groups").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const { act, id } = b.dataset;
+  const j = jobs.find((x) => x.id === id);
+  try {
+    if (act === "choose") await api(`/api/gen/jobs/${id}/choose`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chosen: !j.chosen }) });
+    if (act === "cancel") await api(`/api/gen/jobs/${id}/cancel`, { method: "POST" });
+    if (act === "delete" && confirm("Xoá kết quả này?")) await api(`/api/gen/jobs/${id}`, { method: "DELETE" });
+  } catch (err) { alert(err.message); }
+  refresh();
+});
+
+$("#godot").addEventListener("click", async () => {
+  const res = $("#res-dir").value.trim();
+  localStorage.setItem("ss_res_" + current.slug, res);
+  const url = `/api/characters/${encodeURIComponent(current.slug)}/godot.zip?res_dir=${encodeURIComponent(res)}`;
+  const r = await fetch(url);
+  if (!r.ok) return alert((await r.json().catch(() => ({}))).detail || "Lỗi xuất file");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = `${current.slug}_godot.zip`;
+  a.click();
+});
+
+init();

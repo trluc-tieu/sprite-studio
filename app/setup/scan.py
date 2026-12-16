@@ -90,6 +90,9 @@ def scan(comfy: ComfyInstall | None, hw: Hardware, server_classes: set[str] | No
     manifest = manifest or load_manifest()
     profile = pick_profile(manifest, hw.vram_gb)
     selected_optional = selected_optional or []
+    disabled = set(profile.get("disable", []))
+    support = {"level": profile["id"], "label": profile["name"], "blocked": bool(profile.get("blocked")),
+               "experimental": bool(profile.get("experimental")), "reasons": [], "note": profile.get("note", "")}
     report: dict = {
         "comfy": comfy.to_dict() if comfy else None,
         "hardware": hw.to_dict(),
@@ -97,15 +100,26 @@ def scan(comfy: ComfyInstall | None, hw: Hardware, server_classes: set[str] | No
         "nodes": [],
         "groups": [],
         "warnings": [],
+        "support": support,
     }
     if not hw.gpus:
-        report["warnings"].append("Không thấy GPU NVIDIA (nvidia-smi). Animation sẽ không chạy được hoặc rất chậm.")
-    elif hw.vram_gb < 11:
-        report["warnings"].append(f"GPU chỉ có {hw.vram_gb} GB VRAM: dùng bản Wan nén mạnh, chậm và kém hơn.")
-    if hw.ram_gb < 30:   # máy lắp 32 GB thường chỉ báo khoảng 31,7 GB
+        support.update(level="unsupported", label="Không hỗ trợ (không thấy GPU NVIDIA)", blocked=True,
+                       note=manifest["profiles"][-1].get("note", ""))
+        support["reasons"].append("Không thấy GPU NVIDIA (nvidia-smi). Hiện công cụ chỉ hỗ trợ GPU NVIDIA.")
+        disabled = {g["id"] for g in manifest["groups"]}
+    elif profile.get("blocked"):
+        support["reasons"].append(f"GPU chỉ có {hw.vram_gb} GB VRAM, cần ít nhất 6 GB.")
+        disabled = {g["id"] for g in manifest["groups"]}
+    if hw.ram_gb < manifest.get("min_ram_gb", 0):
+        support["blocked"] = True
+        support["reasons"].append(f"RAM {hw.ram_gb} GB, cần ít nhất {manifest['min_ram_gb']} GB.")
+    elif hw.ram_gb < manifest.get("recommended_ram_gb", 0):
         report["warnings"].append(f"RAM {hw.ram_gb} GB hơi ít; nên từ 32 GB.")
+    if support["experimental"] and not support["blocked"]:
+        report["warnings"].append(f"Mức {profile['name']}: {profile.get('note', '')}")
 
     if not comfy:
+        report["animation_ok"] = False
         report["ready"] = False
         report["missing_gb"] = 0
         return report
@@ -128,7 +142,8 @@ def scan(comfy: ComfyInstall | None, hw: Hardware, server_classes: set[str] | No
     model_dirs = [Path(comfy.models_dir)] + [Path(d) for d in comfy.extra_model_dirs]
     missing_gb = 0.0
     for g in manifest["groups"]:
-        active = g.get("required", False) or g["id"] in selected_optional
+        off = g["id"] in disabled
+        active = not off and (g.get("required", False) or g["id"] in selected_optional)
         items = []
         for m in g["models"]:
             r = resolve_model(m, manifest, profile, hw.ram_gb)
@@ -140,14 +155,16 @@ def scan(comfy: ComfyInstall | None, hw: Hardware, server_classes: set[str] | No
                 missing_gb += r["size_gb"]
         report["groups"].append({
             "id": g["id"], "name": g["name"], "required": g.get("required", False),
-            "active": active, "models": items,
+            "active": active, "disabled": off, "models": items,
             "complete": all(i["found"] for i in items),
         })
 
     report["missing_gb"] = round(missing_gb, 1)
     if hw.disk_free_gb is not None and missing_gb > hw.disk_free_gb - 5:
-        report["warnings"].append(
-            f"Cần tải khoảng {missing_gb:.0f} GB nhưng ổ chỉ còn {hw.disk_free_gb:.0f} GB trống.")
+        support["blocked"] = True
+        support["reasons"].append(
+            f"Cần tải khoảng {missing_gb:.0f} GB nhưng ổ chỉ còn {hw.disk_free_gb:.0f} GB trống (chừa 5 GB).")
+    report["animation_ok"] = "anim" not in disabled and not support["blocked"]
     report["ready"] = (all(n["installed"] for n in report["nodes"])
                        and all(g["complete"] for g in report["groups"] if g["active"]))
     return report

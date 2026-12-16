@@ -2,16 +2,22 @@
 from __future__ import annotations
 
 import argparse
+import io
+import re
+import threading
+import time
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import config
 from .setup import detect, scan as scanner
 from .setup.installer import JobManager
+from .generate import export, workflows
+from .generate.jobs import GenQueue, slugify
 
 ROOT = Path(__file__).resolve().parent.parent
 app = FastAPI(title="Sprite Studio")
@@ -105,12 +111,207 @@ def api_cancel(job_id: str):
     return {"ok": True}
 
 
+# ---------------- Tạo animation ----------------
+
+_probe_cache = {"t": 0.0, "url": None}
+_probe_lock = threading.Lock()
+
+
+def comfy_url() -> str | None:
+    """Địa chỉ ComfyUI đang chạy (nhớ 10 giây để khỏi dò liên tục)."""
+    with _probe_lock:
+        if time.time() - _probe_cache["t"] > 10:
+            server = detect.probe_server(config.load()["comfy_urls"])
+            _probe_cache.update(t=time.time(), url=server["url"] if server else None)
+        return _probe_cache["url"]
+
+
+def model_files() -> dict[str, str]:
+    """id mô hình -> tên file theo cách ComfyUI gọi (đường dẫn tương đối trong thư mục loại mô hình)."""
+    _, comfy = _current()
+    if not comfy:
+        return {}
+    hw = detect.read_hardware(None)
+    rep = scanner.scan(comfy, hw)
+    bases = [Path(comfy.models_dir)] + [Path(d) for d in comfy.extra_model_dirs]
+    out = {}
+    for g in rep["groups"]:
+        for m in g["models"]:
+            if not m["found"]:
+                continue
+            f = Path(m["found"])
+            for b in bases:
+                for sub in (m["folder"], "unet", "diffusion_models", "text_encoders", "clip"):
+                    try:
+                        out[m["id"]] = f.relative_to(b / sub).as_posix()
+                        break
+                    except ValueError:
+                        continue
+                if m["id"] in out:
+                    break
+    return out
+
+
+gen = GenQueue(config.DATA_DIR, comfy_url, model_files)
+
+
+@app.get("/api/gen/options")
+def api_gen_options():
+    _, comfy = _current()
+    rep = scanner.scan(comfy, detect.read_hardware(comfy.models_dir if comfy else None))
+    return {
+        "support": rep["support"],
+        "animation_ok": rep["animation_ok"],
+        "ready": rep["ready"],
+        "actions": [{"key": k, "label": v[0], "loop": v[1]} for k, v in workflows.ACTIONS.items()],
+        "views": workflows.VIEWS,
+        "comfy_url": comfy_url(),
+    }
+
+
+@app.get("/api/characters")
+def api_characters():
+    return gen.lib.characters()
+
+
+@app.post("/api/characters")
+async def api_add_character(name: str = Form(...), subject: str = Form(""), style: str = Form("pixel"),
+                            image: UploadFile | None = File(None)):
+    from PIL import Image
+    if style not in ("pixel", "hd"):
+        raise HTTPException(400, "Phong cách phải là pixel hoặc hd")
+    if not name.strip():
+        raise HTTPException(400, "Cần đặt tên nhân vật")
+    png = None
+    if image is not None:
+        raw = await image.read()
+        if len(raw) > 20 * 1024 * 1024:
+            raise HTTPException(400, "Ảnh quá lớn (tối đa 20 MB)")
+        try:
+            im = Image.open(io.BytesIO(raw))
+            im.load()
+        except Exception:
+            raise HTTPException(400, "Không đọc được ảnh")
+        im = im.convert("RGBA")
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        png = buf.getvalue()
+    elif not gen.lib.get_character(slugify(name)):
+        raise HTTPException(400, "Nhân vật mới cần có ảnh")
+    return gen.lib.save_character(name.strip(), subject.strip(), style, png)
+
+
+@app.get("/api/characters/{slug}/image")
+def api_character_image(slug: str):
+    f = gen.lib.char_dir(slugify(slug)) / "source.png"
+    if not f.is_file():
+        raise HTTPException(404)
+    return FileResponse(f)
+
+
+class GenIn(BaseModel):
+    character: str
+    actions: list[str]
+    view: str = "side view"
+    style: str = "pixel"
+    subject: str = ""
+    custom_motion: str = ""
+    variants: int = 1
+    seed: int | None = None
+    frames: int = 33
+
+
+@app.post("/api/gen/jobs")
+def api_gen_submit(body: GenIn):
+    if body.view not in workflows.VIEWS or body.style not in ("pixel", "hd") or not body.actions:
+        raise HTTPException(400, "Thiếu hoặc sai tham số")
+    try:
+        js = gen.submit(body.character, body.actions, body.view, body.style, body.subject,
+                        body.custom_motion, body.variants, body.seed, body.frames)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return [j.to_dict() for j in js]
+
+
+@app.get("/api/gen/jobs")
+def api_gen_jobs(character: str | None = None):
+    return [j.to_dict() for j in gen.list(character)]
+
+
+def _job(job_id: str):
+    j = gen.jobs.get(job_id)
+    if not j:
+        raise HTTPException(404, "Không có job này")
+    return j
+
+
+@app.post("/api/gen/jobs/{job_id}/cancel")
+def api_gen_cancel(job_id: str):
+    gen.cancel(_job(job_id).id)
+    return {"ok": True}
+
+
+class ChooseIn(BaseModel):
+    chosen: bool = True
+
+
+@app.post("/api/gen/jobs/{job_id}/choose")
+def api_gen_choose(job_id: str, body: ChooseIn):
+    gen.set_chosen(_job(job_id).id, body.chosen)
+    return {"ok": True}
+
+
+@app.delete("/api/gen/jobs/{job_id}")
+def api_gen_delete(job_id: str):
+    gen.delete(_job(job_id).id)
+    return {"ok": True}
+
+
+@app.get("/api/gen/jobs/{job_id}/file/{name}")
+def api_gen_file(job_id: str, name: str):
+    if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|f\d{2,3}\.png)", name):
+        raise HTTPException(404)
+    f = gen.result_dir(_job(job_id)) / name
+    if not f.is_file():
+        raise HTTPException(404)
+    return FileResponse(f)
+
+
+@app.get("/api/gen/jobs/{job_id}/zip")
+def api_gen_zip(job_id: str):
+    j = _job(job_id)
+    if j.status != "done":
+        raise HTTPException(400, "Job chưa xong")
+    data = export.generic_zip(j, gen.result_dir(j))
+    fname = f"{j.character}_{export.anim_name(j.action)}.zip"
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.get("/api/characters/{slug}/godot.zip")
+def api_godot(slug: str, res_dir: str | None = None):
+    char = gen.lib.get_character(slugify(slug))
+    if not char:
+        raise HTTPException(404, "Không có nhân vật này")
+    try:
+        data = export.godot_zip(char, gen.list(char["slug"]), gen.result_dir, res_dir)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{char["slug"]}_godot.zip"'})
+
+
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
 
 
 @app.get("/")
 def index():
     return FileResponse(ROOT / "web" / "index.html")
+
+
+@app.get("/animate")
+def animate_page():
+    return FileResponse(ROOT / "web" / "animate.html")
 
 
 def main():

@@ -1,7 +1,12 @@
 # Sprite Studio
 
 Công cụ tạo animation sprite cho game từ một ảnh nhân vật, chạy trên ComfyUI ở máy bạn.
-Hiện có: **trình thiết lập** (kiểm tra máy, báo thiếu, cài bổ sung). Phần tạo animation sẽ làm tiếp.
+Gồm hai trang:
+
+- **Tạo animation** (`/animate`): tạo nhân vật từ một ảnh, chọn hành động (đi, chạy, chém, niệm phép...), góc nhìn, số bản;
+  công cụ xếp hàng chạy trên ComfyUI, hiện xem trước, cho chọn bản đẹp nhất và xuất **Godot SpriteFrames (.tres)**
+  hoặc gói chung (từng frame PNG, sprite sheet + JSON kiểu Aseprite, GIF).
+- **Thiết lập** (`/`): kiểm tra máy, báo thiếu, cài bổ sung.
 
 ## Chạy
 
@@ -22,6 +27,18 @@ Người khác trong mạng LAN vào bằng `http://<IP máy bạn>:7860`. Các 
    nhưng giữ nguyên torch, chép workflow SpriteKiln, tải mô hình từ Hugging Face (tải tiếp khi bị ngắt, kiểm tra SHA256 nếu có).
 
 Không xoá hay ghi đè mô hình có sẵn. Mô hình cần token Hugging Face thì đặt biến môi trường `HF_TOKEN` trước khi chạy.
+
+## Mức phần cứng
+
+| VRAM (GPU NVIDIA) | Mức | Ghi chú |
+|---|---|---|
+| từ 22 GB | Đầy đủ, chất lượng cao | Wan 14B Q8 |
+| 11 đến 22 GB | Đầy đủ | Wan 14B Q4_K_M |
+| 8 đến 11 GB | Nhẹ, thử nghiệm | Wan 14B Q3_K_M, nên dùng video ngắn |
+| 6 đến 8 GB | Chỉ ảnh tĩnh | Tắt animation, không tải Wan |
+| dưới 6 GB, không có GPU NVIDIA, RAM dưới 16 GB, hoặc ổ không đủ chỗ | Không hỗ trợ | Khoá nút cài; dùng Sprite Studio của máy mạnh qua LAN |
+
+Ngưỡng nằm trong `profiles` của manifest. Các mức "thử nghiệm" cần chạy thử trên máy thật để chốt.
 
 ## Đổi mô hình hay thêm tính năng
 

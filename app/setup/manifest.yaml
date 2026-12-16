@@ -12,20 +12,41 @@ version: 1
 
 hf: https://huggingface.co
 
-# Chọn bản mô hình theo VRAM (GB). Profile đầu tiên có min_vram <= VRAM của máy được dùng.
+# Mức phần cứng. Profile đầu tiên có min_vram <= VRAM của GPU NVIDIA lớn nhất được dùng.
+#   wan_quant: bản Wan cần tải; disable: nhóm mô hình tắt ở mức này; experimental: chưa kiểm chứng trên máy thật
+#   blocked: không cho cài (máy quá yếu để cho kết quả đúng)
 profiles:
   - id: vram24
-    name: "24 GB VRAM trở lên"
+    name: "Đầy đủ, chất lượng cao (từ 22 GB VRAM)"
     min_vram: 22
     wan_quant: Q8_0
   - id: vram12
-    name: "12 đến 16 GB VRAM"
+    name: "Đầy đủ (11 đến 22 GB VRAM)"
     min_vram: 11
     wan_quant: Q4_K_M
   - id: vram8
-    name: "Dưới 12 GB VRAM (chậm, chất lượng thấp hơn)"
+    name: "Nhẹ, thử nghiệm (8 đến 11 GB VRAM)"
+    min_vram: 8
+    wan_quant: Q3_K_M
+    experimental: true
+    note: "Animation dùng Wan nén mạnh, chậm hơn và có thể kém nét. Nên dùng độ dài video Ngắn."
+  - id: vram6
+    name: "Chỉ ảnh tĩnh (6 đến 8 GB VRAM)"
+    min_vram: 6
+    wan_quant: Q3_K_M
+    disable: [anim, hq_rotate]
+    experimental: true
+    note: "Không đủ VRAM để tạo animation đúng chất lượng; chỉ bật phần ảnh tĩnh. Có thể dùng animation qua mạng LAN từ máy mạnh hơn."
+  - id: unsupported
+    name: "Không hỗ trợ (dưới 6 GB VRAM)"
     min_vram: 0
     wan_quant: Q3_K_M
+    blocked: true
+    note: "Máy quá yếu để chạy mô hình cho kết quả đúng. Hãy mở Sprite Studio của máy mạnh trong mạng LAN (http://<IP máy đó>:7860)."
+
+# Tối thiểu RAM (GB) để cho cài; dưới mức "recommended" chỉ cảnh báo
+min_ram_gb: 16
+recommended_ram_gb: 30
 
 # RAM máy dưới mức này thì dùng text encoder fp8 thay vì fp16 (GB)
 low_ram_gb: 48

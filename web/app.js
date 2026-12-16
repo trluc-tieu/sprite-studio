@@ -27,6 +27,10 @@ function render() {
     card("Ổ trống", hw.disk_free_gb == null ? "?" : `${hw.disk_free_gb} GB`) +
     card("Cấu hình chọn", r.profile.name);
 
+  const sp = r.support;
+  $("#support").innerHTML = `<div class="support ${sp.blocked ? "bad" : sp.experimental ? "exp" : "ok"}">
+    <b>Mức phần cứng: ${esc(sp.label)}</b>${sp.reasons.length ? "<ul>" + sp.reasons.map((x) => `<li>${esc(x)}</li>`).join("") + "</ul>" : ""}
+    ${sp.blocked && sp.note ? `<div class="sub">${esc(sp.note)}</div>` : ""}</div>`;
   $("#warnings").innerHTML = r.warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join("");
 
   const sum = $("#summary");
@@ -52,10 +56,11 @@ function render() {
   }).join("");
 
   $("#groups").innerHTML = r.groups.map((g) => {
-    const toggle = g.required ? `<span class="sub">bắt buộc</span>`
+    const toggle = g.disabled ? `<span class="sub">tắt ở mức phần cứng này</span>` : g.required ? `<span class="sub">bắt buộc</span>`
       : `<label class="sub"><input type="checkbox" data-group="${g.id}" ${g.active ? "checked" : ""}> cài nhóm này</label>`;
     const rows = g.models.map((m) => {
       const cls = m.found ? "ok" : m.partial ? "part" : g.active ? "" : "off";
+      if (g.disabled && !m.found) return `<li><span class="dot off"></span><div>${esc(m.name)}</div><span class="size">Không cần</span></li>`;
       const state = m.found ? "Đã có" : m.partial ? "Tải dở" : `${m.size_gb} GB`;
       const where = m.found ? `<div class="sub">${esc(m.found)}</div>` : `<div class="sub">${esc(m.folder)}/${esc(m.file)}</div>`;
       return `<li><span class="dot ${cls}"></span><div>${esc(m.name)}${where}</div><span class="size">${state}</span></li>`;
@@ -67,8 +72,8 @@ function render() {
 
   const missingNodes = r.nodes.some((n) => !n.installed);
   const btn = $("#install");
-  btn.disabled = r.ready || !!r.active_job || (!missingNodes && r.missing_gb === 0);
-  $("#action-note").textContent = r.ready ? "Không cần cài thêm." : `Sẽ cài ${r.nodes.filter((n) => !n.installed).length} node và tải ${r.missing_gb} GB.`;
+  btn.disabled = sp.blocked || r.ready || !!r.active_job || (!missingNodes && r.missing_gb === 0);
+  $("#action-note").textContent = sp.blocked ? "Máy chưa đủ điều kiện để cài." : r.ready ? "Không cần cài thêm." : `Sẽ cài ${r.nodes.filter((n) => !n.installed).length} node và tải ${r.missing_gb} GB.`;
   if (r.active_job && !jobTimer) watchJob(r.active_job);
 }
 

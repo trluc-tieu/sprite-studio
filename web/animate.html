@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprite Studio · Tạo animation</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/animate.css">
+</head>
+<body>
+<header>
+  <h1>Sprite Studio</h1>
+  <nav><a class="active" href="/animate">Tạo animation</a><a href="/">Thiết lập</a></nav>
+  <span id="comfy-state" class="pill"></span>
+</header>
+<div class="layout">
+  <aside>
+    <section class="panel">
+      <h2>Nhân vật</h2>
+      <div class="row"><select id="char-select"></select></div>
+      <form id="char-form" hidden>
+        <label>Tên<input name="name" required placeholder="Hiệp sĩ xanh"></label>
+        <label>Ảnh nhân vật (PNG nền trong hoặc nền trơn)
+          <input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <img id="char-preview" class="src" alt="" hidden>
+        <label>Mô tả ngắn (tiếng Anh cho kết quả tốt nhất)
+          <input name="subject" placeholder="a knight in blue armor with a sword"></label>
+        <label>Phong cách
+          <select name="style"><option value="pixel">Pixel art</option><option value="hd">HD vẽ tay</option></select></label>
+        <div class="row"><button class="primary" type="submit">Lưu nhân vật</button><button type="button" id="char-cancel">Huỷ</button></div>
+        <p id="char-error" class="error"></p>
+      </form>
+      <div id="char-info"></div>
+    </section>
+
+    <section class="panel" id="gen-panel" hidden>
+      <h2>Hành động</h2>
+      <div id="actions" class="chips"></div>
+      <label id="custom-wrap" hidden>Mô tả chuyển động (tiếng Anh)
+        <textarea id="custom" rows="2" placeholder="swings a hammer overhead and smashes the ground"></textarea></label>
+      <div class="grid2">
+        <label>Góc nhìn<select id="view"></select></label>
+        <label>Số bản mỗi hành động<select id="variants"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+        <label>Độ dài video<select id="frames"><option value="17">Ngắn (17)</option><option value="33" selected>Vừa (33)</option><option value="49">Dài (49)</option></select></label>
+        <label>Seed (để trống = ngẫu nhiên)<input id="seed" type="number" min="0"></label>
+      </div>
+      <button id="go" class="primary wide">Tạo animation</button>
+      <p id="go-note" class="sub"></p>
+    </section>
+  </aside>
+
+  <main class="results">
+    <div class="results-head">
+      <h2 id="results-title">Kết quả</h2>
+      <div class="row export" id="export" hidden>
+        <input id="res-dir" title="Đường dẫn trong dự án Godot">
+        <button id="godot">Xuất Godot (.tres)</button>
+      </div>
+    </div>
+    <p class="sub" id="results-hint">Chọn hoặc tạo một nhân vật để bắt đầu.</p>
+    <div id="groups"></div>
+  </main>
+</div>
+<script src="/static/animate.js"></script>
+</body>
+</html>

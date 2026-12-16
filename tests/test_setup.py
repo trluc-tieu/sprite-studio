@@ -39,7 +39,9 @@ def test_profile_and_low_ram_choice(tmp_path):
     m = scanner.load_manifest()
     assert scanner.pick_profile(m, 11.9)["wan_quant"] == "Q4_K_M"
     assert scanner.pick_profile(m, 24)["wan_quant"] == "Q8_0"
-    assert scanner.pick_profile(m, 8)["wan_quant"] == "Q3_K_M"
+    assert scanner.pick_profile(m, 8)["id"] == "vram8"
+    assert scanner.pick_profile(m, 6)["id"] == "vram6"
+    assert scanner.pick_profile(m, 4)["blocked"]
     umt5 = next(x for g in m["groups"] for x in g["models"] if x["id"] == "umt5")
     prof = scanner.pick_profile(m, 12)
     assert scanner.resolve_model(umt5, m, prof, 31.7)["file"] == "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
@@ -177,3 +179,35 @@ def test_ram_31_7_no_warning(tmp_path):
     make_comfy(tmp_path)
     rep = scanner.scan(detect.inspect_root(tmp_path), hw(ram=31.7))
     assert not any("RAM" in w for w in rep["warnings"])
+
+
+def test_tiers_block_and_disable(tmp_path):
+    make_comfy(tmp_path)
+    comfy = detect.inspect_root(tmp_path)
+    full = scanner.scan(comfy, hw())
+    assert not full["support"]["blocked"] and full["animation_ok"]
+    # 6 GB: chỉ ảnh tĩnh, không tính Wan vào dung lượng cần tải
+    still = scanner.scan(comfy, hw(vram=6))
+    anim = next(g for g in still["groups"] if g["id"] == "anim")
+    assert anim["disabled"] and not anim["active"] and not still["animation_ok"]
+    assert still["missing_gb"] < full["missing_gb"]
+    # 4 GB hoặc không có GPU NVIDIA: khoá
+    assert scanner.scan(comfy, hw(vram=4))["support"]["blocked"]
+    nogpu = detect.Hardware(os="t", gpus=[], vram_gb=0, ram_gb=32, disk_free_gb=500)
+    rep = scanner.scan(comfy, nogpu)
+    assert rep["support"]["blocked"] and rep["missing_gb"] == 0
+    # RAM quá ít hoặc ổ không đủ chỗ: khoá
+    assert scanner.scan(comfy, hw(ram=8))["support"]["blocked"]
+    assert scanner.scan(comfy, hw(disk=20))["support"]["blocked"]
+    # 8 GB: thử nghiệm, có cảnh báo
+    light = scanner.scan(comfy, hw(vram=8))
+    assert light["support"]["experimental"] and not light["support"]["blocked"]
+
+
+def test_installer_refuses_blocked(tmp_path):
+    from app.setup.installer import JobManager
+    make_comfy(tmp_path)
+    comfy = detect.inspect_root(tmp_path)
+    rep = scanner.scan(comfy, hw(vram=4))
+    with pytest.raises(RuntimeError):
+        JobManager(tmp_path / "cache").start(rep, comfy)

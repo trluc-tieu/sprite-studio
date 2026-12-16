@@ -216,6 +216,9 @@ class JobManager:
         with self.lock:
             if self.active():
                 raise RuntimeError("Đang có một lượt cài đặt chạy")
+            sup = report.get("support", {})
+            if sup.get("blocked"):
+                raise RuntimeError("Máy chưa đủ điều kiện: " + "; ".join(sup.get("reasons", [])))
             manifest = load_manifest()
             plan: list[tuple[Step, dict]] = []
             for n in report["nodes"]:
