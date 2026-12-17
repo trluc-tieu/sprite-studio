@@ -59,3 +59,15 @@ def test_slow_drift_is_removed(tmp_path):
     assert meta["meta"]["size"]["w"] == st["w"] * 8
     assert Image.open(tmp_path / "sheet.png").size == (st["w"] * 8, st["h"])
     assert (tmp_path / "preview.gif").is_file()
+
+
+def test_fill_small_holes_keeps_real_gaps(tmp_path):
+    a = np.zeros((100, 100, 4), np.uint8)
+    a[10:90, 20:80] = (200, 150, 160, 255)
+    a[30:33, 40:43, 3] = 0          # lỗ nhỏ (mắt bị khoét)
+    a[50:80, 45:55, 3] = 0          # khe hở thật, lớn
+    p = tmp_path / "pose.png"
+    Image.fromarray(a, "RGBA").save(p)
+    assert post.fill_small_holes(p) == 9
+    b = np.asarray(Image.open(p))
+    assert b[31, 41, 3] == 255 and b[60, 50, 3] == 0

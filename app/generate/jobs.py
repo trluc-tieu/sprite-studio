@@ -357,6 +357,10 @@ class GenQueue:
         out = pose_path(self.lib.char_dir(j.character), j.view)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
+        try:
+            post.fill_small_holes(out)
+        except Exception:  # noqa: BLE001 - lấp lỗ hỏng thì vẫn dùng ảnh gốc
+            pass
         return out
 
     def _run(self, j: GenJob, c: ComfyClient):

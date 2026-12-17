@@ -154,3 +154,41 @@ def write_gif(path: Path, frames: list[Image.Image], duration: int, scale: int =
         pal_frames.append(q)
     pal_frames[0].save(path, save_all=True, append_images=pal_frames[1:], duration=duration, loop=0,
                        transparency=255, disposal=2)
+
+
+def fill_small_holes(path: Path, max_frac: float = 0.004) -> int:
+    """Lấp các lỗ nhỏ bị khoét trong lòng nhân vật (vd. tròng trắng mắt) của ảnh tĩnh.
+    Chỉ lấp vùng trong suốt không thông ra viền ảnh và nhỏ hơn max_frac diện tích nhân vật,
+    nên khe hở thật (giữa tay và thân) vẫn giữ. Trả về số điểm ảnh đã lấp."""
+    from collections import deque
+    im = Image.open(path).convert("RGBA")
+    a = np.asarray(im).copy()
+    clear = a[..., 3] < 128
+    h, w = clear.shape
+    area = int((~clear).sum())
+    if area == 0:
+        return 0
+    limit = max(4, int(area * max_frac))
+    seen = np.zeros_like(clear)
+    filled = 0
+    for y0, x0 in zip(*np.nonzero(clear)):
+        if seen[y0, x0]:
+            continue
+        comp, edge, dq = [], False, deque([(y0, x0)])
+        seen[y0, x0] = True
+        while dq:
+            y, x = dq.popleft()
+            comp.append((y, x))
+            if y in (0, h - 1) or x in (0, w - 1):
+                edge = True
+            for yy, xx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
+                if 0 <= yy < h and 0 <= xx < w and clear[yy, xx] and not seen[yy, xx]:
+                    seen[yy, xx] = True
+                    dq.append((yy, xx))
+        if not edge and len(comp) <= limit:
+            ys, xs = zip(*comp)
+            a[list(ys), list(xs), 3] = 255
+            filled += len(comp)
+    if filled:
+        Image.fromarray(a, "RGBA").save(path)
+    return filled

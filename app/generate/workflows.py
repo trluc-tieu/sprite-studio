@@ -61,6 +61,9 @@ TIMING = {
     "explode / break": (8, 12), "custom": (8, 10),
 }
 
+# hành động có chu kỳ chuyển động lớn: bỏ vài khung đầu của video (lúc mô hình còn "khởi động")
+MOVING = {"walk", "run", "climb", "slither / crawl", "wing flap / fly", "slime bounce"}
+
 # độ mượt: nhân số frame sprite và fps (giữ nguyên thời lượng)
 SMOOTHNESS = {"normal": 1, "smooth": 2, "very_smooth": 3}
 HD_SIZES = (384, 512, 768)
@@ -183,6 +186,10 @@ def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, 
         if isinstance(n["inputs"].get("text"), str):
             n["inputs"]["text"] = pose_prompt(view, style, backdrop)
     _apply_backdrop(g, backdrop)
+    # ảnh tĩnh: chỉ tách theo mặt nạ BiRefNet, không key màu (key màu khoét mất mắt, vùng váy sáng)
+    for n in _nodes(g, "SK_HDCutout"):
+        if n["inputs"].get("mode") == "mask_and_key" and "foreground_mask" in n["inputs"]:
+            n["inputs"]["mode"] = "mask"
     for n in _nodes(g, "RandomNoise"):
         n["inputs"]["noise_seed"] = seed
     g[keep]["inputs"]["filename_prefix"] = prefix
@@ -225,11 +232,19 @@ def build(template: dict, *, image: str, subject: str, action: str, view: str, c
             n["inputs"]["value"] = frames
     for n in _nodes(g, "KSamplerAdvanced"):
         n["inputs"]["noise_seed"] = seed
+    if action in MOVING and frames >= 33:
+        # video thường đứng yên vài khung đầu rồi mới vào nhịp: bỏ qua để chu kỳ không bị khựng
+        for n in _nodes(g, "SK_FrameSelect"):
+            n["inputs"]["skip_start"] = max(n["inputs"].get("skip_start", 0), 5)
     mult = SMOOTHNESS.get(smooth, 1)
     if mult > 1:
         count, fps = TIMING.get(action, (8, 10))
         for n in _nodes(g, "SK_FrameSelect"):
             n["inputs"]["count"] = min(count * mult, frames - 2)
+            # vòng lặp phải dài hơn số frame cần lấy, nếu không sẽ có frame trùng (giật)
+            avail = max(1, frames - n["inputs"].get("skip_start", 0))
+            need = (n["inputs"]["count"] + 1) / avail
+            n["inputs"]["min_loop_fraction"] = round(min(1.0, max(n["inputs"].get("min_loop_fraction", 0.4), need)), 3)
         for n in _nodes(g, "SK_SavePixelArt"):
             n["inputs"]["fps"] = float(fps * mult)
     if style == "hd" and hd_size in HD_SIZES:

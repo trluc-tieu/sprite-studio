@@ -58,7 +58,7 @@ Không xoá hay ghi đè mô hình có sẵn. Mô hình cần token Hugging Face
 | 11 đến 22 GB | Đầy đủ | Wan 14B Q4_K_M |
 | 8 đến 11 GB | Nhẹ, thử nghiệm | Wan 14B Q3_K_M, nên dùng video ngắn |
 | 6 đến 8 GB | Chỉ ảnh tĩnh | Tắt animation, không tải Wan |
-| dưới 6 GB, không có GPU NVIDIA, RAM dưới 16 GB, hoặc ổ không đủ chỗ | Không hỗ trợ | Khoá nút cài; dùng Sprite Studio của máy mạnh qua LAN |
+| dưới 6 GB, không có GPU NVIDIA, RAM dưới 15 GB, hoặc ổ không đủ chỗ | Không hỗ trợ | Khoá nút cài; dùng Sprite Studio của máy mạnh qua LAN |
 
 Ngưỡng nằm trong `profiles` của manifest. Các mức "thử nghiệm" cần chạy thử trên máy thật để chốt.
 
