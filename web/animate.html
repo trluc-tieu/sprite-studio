@@ -16,15 +16,18 @@
 <div class="layout">
   <aside>
     <section class="panel">
-      <h2>Nhân vật</h2>
-      <div class="row"><select id="char-select"></select></div>
+      <h2>Nhân vật / vật phẩm</h2>
+      <div class="row"><select id="char-select"></select>
+        <button id="char-del" type="button" hidden title="Xoá nhân vật này cùng mọi animation của nó">Xoá</button></div>
       <form id="char-form" hidden>
+        <label>Loại<select name="kind"><option value="character">Nhân vật</option><option value="item">Vật phẩm (kiếm, rương, đồng xu...)</option></select></label>
         <label>Tên<input name="name" required placeholder="Hiệp sĩ xanh"></label>
-        <label>Ảnh nhân vật (PNG nền trong hoặc nền trơn)
+        <label>Ảnh (PNG nền trong hoặc nền trơn)
           <input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label>
         <img id="char-preview" class="src" alt="" hidden>
         <label>Mô tả ngắn (tiếng Anh cho kết quả tốt nhất)
-          <input name="subject" placeholder="a knight in blue armor with a sword"></label>
+          <input name="subject" id="subject-in" placeholder="a knight in blue armor with a sword"></label>
+        <div class="row"><button type="button" class="tr-btn" data-target="#subject-in">Dịch sang tiếng Anh</button><span class="sub tr-note"></span></div>
         <label>Phong cách
           <select name="style"><option value="pixel">Pixel art</option><option value="hd">HD vẽ tay</option></select></label>
         <div class="row"><button class="primary" type="submit">Lưu nhân vật</button><button type="button" id="char-cancel">Huỷ</button></div>
@@ -37,7 +40,8 @@
       <h2>Hành động</h2>
       <div id="actions" class="chips"></div>
       <label id="custom-wrap" hidden>Mô tả chuyển động (tiếng Anh)
-        <textarea id="custom" rows="2" placeholder="swings a hammer overhead and smashes the ground"></textarea></label>
+        <textarea id="custom" rows="2" placeholder="swings a hammer overhead and smashes the ground (gõ tiếng Việt rồi bấm Dịch cũng được)"></textarea></label>
+      <div class="row" id="custom-tr" hidden><button type="button" class="tr-btn" data-target="#custom">Dịch sang tiếng Anh</button><span class="sub tr-note"></span></div>
       <div class="grid2">
         <label>Góc nhìn<select id="view"></select></label>
         <label>Số bản mỗi hành động<select id="variants"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
@@ -46,7 +50,8 @@
         <label>Độ mượt<select id="smooth"><option value="normal">Tiêu chuẩn</option><option value="smooth" selected>Mượt (x2 frame)</option><option value="very_smooth">Rất mượt (x3 frame)</option></select></label>
         <label id="hd-wrap">Kích thước HD<select id="hd-size"><option>384</option><option selected>512</option><option>768</option></select></label>
       </div>
-      <div class="pose-box">
+      <label id="held-wrap">Cầm trên tay<select id="held"><option value="">Không cầm gì</option></select></label>
+      <div class="pose-box" id="pose-box">
         <div class="pose-head"><b>Tư thế bắt đầu</b>
           <label class="inline"><input type="checkbox" id="use-source"> Dùng ảnh gốc</label></div>
         <p class="sub">Animation bắt đầu từ ảnh này. Công cụ vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose).</p>
@@ -73,6 +78,7 @@
     </div>
     <p class="sub" id="results-hint">Chọn hoặc tạo một nhân vật để bắt đầu.</p>
     <div id="groups"></div>
+    <p class="sub" id="store-info"></p>
   </main>
 </div>
 <script src="/static/animate.js"></script>

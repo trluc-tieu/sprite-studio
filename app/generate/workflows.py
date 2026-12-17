@@ -48,6 +48,11 @@ ACTIONS = {
     "custom": ("Tự mô tả", True),
 }
 
+# hành động dành cho vật phẩm (không vẽ lại tư thế, giữ nguyên hướng ảnh gốc)
+ITEM_ACTIONS = ["coin / item spin", "glow pulse", "hover / float", "fire / torch flicker",
+                "sway (tree / grass / banner)", "chest / door opening", "explode / break", "water flow / waterfall",
+                "custom"]
+
 # (số frame sprite, fps) mặc định của từng hành động, khớp ACTIONS trong SpriteKiln
 TIMING = {
     "idle": (6, 6), "walk": (8, 10), "run": (8, 12), "sword slash": (6, 12), "attack combo (3 hits)": (12, 12),
@@ -111,12 +116,19 @@ VIEW_TEXT = {
 }
 
 
-def pose_prompt(view: str, style: str, backdrop: str = "gray") -> str:
+def pose_prompt(view: str, style: str, backdrop: str = "gray", item: str = "") -> str:
     art = "pixel art style, same outline" if style == "pixel" else "hand-painted art style"
+    arms = "arms lowered and relaxed at the sides"
+    hold = ""
+    if item:
+        arms = (f"one hand holds {item} from image 2, the fingers grip it naturally; the other hand is empty "
+                "and relaxed at the side")
+        hold = (" Exactly one item: copy the exact design and colors of the item from image 2, scaled to fit the "
+                "character's hand. Do not draw a second copy of the item.")
     return (f"Redraw the character in image 1 in {VIEW_TEXT.get(view, view)}, standing in a natural relaxed ready "
-            "stance: arms lowered and relaxed at the sides, legs slightly apart, weight balanced. Not a T-pose, "
+            f"stance: {arms}, legs slightly apart, weight balanced. Not a T-pose, "
             "arms are not stretched out. Keep exactly the same character design, outfit, colors, proportions, "
-            f"size and {art}. Full body, centered, plain solid {backdrop} background, no ground shadow.")
+            f"size and {art}.{hold} Full body, centered, plain solid {backdrop} background, no ground shadow.")
 
 
 RAW_POSE_NODE = "sprite_studio_raw"
@@ -165,12 +177,17 @@ def _rename_models(g: dict, model_files: dict[str, str]) -> None:
 
 
 def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, prefix: str,
-               model_files: dict[str, str], backdrop: str = "gray") -> dict:
+               model_files: dict[str, str], backdrop: str = "gray", item_image: str = "",
+               item_desc: str = "") -> dict:
     """Vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose) bằng FLUX.2 klein, trước khi tạo animation.
-    Dùng mẫu chỉnh sửa của SpriteKiln, bỏ ảnh tham chiếu thứ hai."""
+    Dùng mẫu chỉnh sửa của SpriteKiln. Có item_image: ảnh tham chiếu thứ hai là vật phẩm nhân vật cầm trên tay;
+    không có thì bỏ ảnh tham chiếu thứ hai."""
     g = copy.deepcopy(template)
     loads = [k for k, n in g.items() if n["class_type"] == "LoadImage"]
     main_id, extra = loads[0], set(loads[1:])
+    if item_image and extra:
+        g[loads[1]]["inputs"]["image"] = item_image
+        extra = set()
     # ReferenceLatent nhận latent của ảnh tham chiếu thì nối tắt (bỏ qua); node khác phụ thuộc ảnh đó thì bỏ
     skip_to: dict[str, list] = {}
     changed = True
@@ -203,7 +220,7 @@ def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, 
     g[main_id]["inputs"]["image"] = image
     for n in _nodes(g, "CLIPTextEncode"):
         if isinstance(n["inputs"].get("text"), str):
-            n["inputs"]["text"] = pose_prompt(view, style, backdrop)
+            n["inputs"]["text"] = pose_prompt(view, style, backdrop, (item_desc or "the item") if item_image else "")
     _apply_backdrop(g, backdrop)
     # ảnh tĩnh HD: tách theo mặt nạ BiRefNet, không cắt khung/thu nhỏ, và lưu thêm ảnh thô (còn nền).
     # post.merge_pose ghép lại: phần nào khác hẳn màu nền mà BiRefNet bỏ sót (váy sáng, vải mỏng) được lấy lại.
@@ -256,7 +273,7 @@ def _prune(g: dict) -> None:
 
 def build(template: dict, *, image: str, subject: str, action: str, view: str, custom_motion: str,
           style: str, seed: int, prefix: str, model_files: dict[str, str], frames: int = 33,
-          smooth: str = "normal", hd_size: int = 384, backdrop: str = "gray") -> dict:
+          smooth: str = "normal", hd_size: int = 384, backdrop: str = "gray", held: str = "") -> dict:
     """Trả về workflow đã điền. model_files: id mô hình -> tên file như ComfyUI thấy (vd. 'x.gguf')."""
     if action not in ACTIONS:
         raise ValueError(f"Hành động không hợp lệ: {action}")
@@ -269,8 +286,11 @@ def build(template: dict, *, image: str, subject: str, action: str, view: str, c
     if action in MOTION_OVERRIDE:
         preset_action = "custom"
         motion = MOTION_OVERRIDE[action] + (f"; {motion}" if motion else "")
+    who = subject or "the character"
+    if held:
+        who += f", holding {held} in hand (keeps holding it the whole time, same item)"
     for n in _nodes(g, "SK_AnimationPreset"):
-        n["inputs"].update(subject=subject or "the character", action=preset_action, view=view,
+        n["inputs"].update(subject=who, action=preset_action, view=view,
                            custom_motion=motion,
                            art="pixel art" if style == "pixel" else "HD 2D (painted / cartoon)")
     if preset_action != action:      # số frame, fps, lặp không lấy theo "custom" mà theo hành động thật

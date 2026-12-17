@@ -184,6 +184,9 @@ def api_gen_options():
         "ready": rep["ready"],
         "actions": [{"key": k, "label": v[0], "loop": v[1]} for k, v in workflows.ACTIONS.items()],
         "views": workflows.VIEWS,
+        "item_actions": workflows.ITEM_ACTIONS,
+        "library_dir": str(gen.lib.root.resolve()),
+        "comfy_output": str(Path(comfy.root) / "output" / "sprite_studio") if comfy else None,
         "comfy_url": comfy_url(),
     }
 
@@ -193,6 +196,40 @@ def _on_colab() -> bool:
     return bool(os.environ.get("COLAB_RELEASE_TAG") or os.environ.get("COLAB_GPU")) or Path("/content").is_dir()
 
 
+class TranslateIn(BaseModel):
+    text: str
+
+
+@app.post("/api/translate")
+def api_translate(body: TranslateIn):
+    """Dịch mô tả (tiếng Việt...) sang tiếng Anh bằng Google Dịch (cần mạng). Mô hình tạo video hiểu tiếng Anh tốt nhất."""
+    import httpx
+    text = body.text.strip()
+    if not text:
+        return {"text": ""}
+    if len(text) > 2000:
+        raise HTTPException(400, "Mô tả quá dài (tối đa 2000 ký tự)")
+    try:
+        r = httpx.get("https://translate.googleapis.com/translate_a/single",
+                      params={"client": "gtx", "sl": "auto", "tl": "en", "dt": "t", "q": text}, timeout=15)
+        r.raise_for_status()
+        data = r.json()
+        out = "".join(part[0] for part in data[0] if part and part[0])
+        return {"text": out.strip(), "source_lang": data[2] if len(data) > 2 else None}
+    except Exception:
+        pass
+    try:   # dự phòng: MyMemory (miễn phí, không cần khoá), coi nguồn là tiếng Việt
+        r = httpx.get("https://api.mymemory.translated.net/get", params={"q": text[:500], "langpair": "vi|en"},
+                      timeout=15)
+        r.raise_for_status()
+        out = r.json()["responseData"]["translatedText"]
+        if out:
+            return {"text": out.strip(), "source_lang": "vi"}
+    except Exception:
+        pass
+    raise HTTPException(502, "Không dịch được (cần kết nối mạng tới dịch vụ dịch). Bạn có thể tự gõ tiếng Anh.")
+
+
 @app.get("/api/characters")
 def api_characters():
     return gen.lib.characters()
@@ -200,10 +237,12 @@ def api_characters():
 
 @app.post("/api/characters")
 async def api_add_character(name: str = Form(...), subject: str = Form(""), style: str = Form("pixel"),
-                            image: UploadFile | None = File(None)):
+                            kind: str = Form("character"), image: UploadFile | None = File(None)):
     from PIL import Image
     if style not in ("pixel", "hd"):
         raise HTTPException(400, "Phong cách phải là pixel hoặc hd")
+    if kind not in ("character", "item"):
+        raise HTTPException(400, "Loại phải là nhân vật hoặc vật phẩm")
     if not name.strip():
         raise HTTPException(400, "Cần đặt tên nhân vật")
     png = None
@@ -222,7 +261,16 @@ async def api_add_character(name: str = Form(...), subject: str = Form(""), styl
         png = buf.getvalue()
     elif not gen.lib.get_character(slugify(name)):
         raise HTTPException(400, "Nhân vật mới cần có ảnh")
-    return gen.lib.save_character(name.strip(), subject.strip(), style, png)
+    return gen.lib.save_character(name.strip(), subject.strip(), style, png, kind)
+
+
+@app.delete("/api/characters/{slug}", dependencies=[Depends(local_only)])
+def api_delete_character(slug: str):
+    s = slugify(slug)
+    if not gen.lib.get_character(s):
+        raise HTTPException(404, "Không có nhân vật này")
+    trash = gen.delete_character(s)
+    return {"ok": True, "trash": str(trash) if trash else None}
 
 
 @app.get("/api/characters/{slug}/image")
@@ -246,6 +294,7 @@ class GenIn(BaseModel):
     use_pose: bool = True
     smooth: str = "smooth"
     hd_size: int = 512
+    held: str = ""
 
 
 @app.post("/api/gen/jobs")
@@ -255,7 +304,7 @@ def api_gen_submit(body: GenIn):
     try:
         js = gen.submit(body.character, body.actions, body.view, body.style, body.subject,
                         body.custom_motion, body.variants, body.seed, body.frames, body.use_pose,
-                        body.smooth, body.hd_size)
+                        body.smooth, body.hd_size, slugify(body.held) if body.held else "")
     except ValueError as e:
         raise HTTPException(400, str(e))
     return [j.to_dict() for j in js]
@@ -284,6 +333,7 @@ def api_char_anims(slug: str):
 class PoseIn(BaseModel):
     view: str
     seed: int | None = None
+    held: str = ""
 
 
 @app.post("/api/characters/{slug}/pose")
@@ -292,15 +342,16 @@ def api_pose(slug: str, body: PoseIn):
     if not char:
         raise HTTPException(404, "Không có nhân vật này")
     try:
-        j = gen.submit_pose(char["slug"], body.view, char["style"], char.get("subject", ""), body.seed)
+        j = gen.submit_pose(char["slug"], body.view, char["style"], char.get("subject", ""), body.seed,
+                            slugify(body.held) if body.held else "")
     except ValueError as e:
         raise HTTPException(400, str(e))
     return j.to_dict()
 
 
 @app.get("/api/characters/{slug}/pose")
-def api_pose_image(slug: str, view: str):
-    f = pose_path(gen.lib.char_dir(slugify(slug)), view)
+def api_pose_image(slug: str, view: str, held: str = ""):
+    f = pose_path(gen.lib.char_dir(slugify(slug)), view, slugify(held) if held else "")
     if not f.is_file():
         raise HTTPException(404, "Chưa có ảnh tư thế cho góc nhìn này")
     return FileResponse(f, headers={"Cache-Control": "no-store"})
@@ -309,21 +360,22 @@ def api_pose_image(slug: str, view: str):
 class PoseEditIn(BaseModel):
     view: str
     op: str          # flip | undo
+    held: str = ""
 
 
 @app.post("/api/characters/{slug}/pose/edit")
 def api_pose_edit(slug: str, body: PoseEditIn):
     d = gen.lib.char_dir(slugify(slug))
     try:
-        edit_pose(d, body.view, body.op)
+        edit_pose(d, body.view, body.op, slugify(body.held) if body.held else "")
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"ok": True, "has_prev": prev_pose_path(pose_path(d, body.view)).is_file()}
+    return {"ok": True}
 
 
 @app.get("/api/characters/{slug}/pose/info")
-def api_pose_info(slug: str, view: str):
-    p = pose_path(gen.lib.char_dir(slugify(slug)), view)
+def api_pose_info(slug: str, view: str, held: str = ""):
+    p = pose_path(gen.lib.char_dir(slugify(slug)), view, slugify(held) if held else "")
     return {"exists": p.is_file(), "has_prev": prev_pose_path(p).is_file()}
 
 

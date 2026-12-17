@@ -155,3 +155,33 @@ def test_real_fps_matches_source_video():
     assert real_fps(info, "idle", 6) == 6.4          # cách 2,5 khung video 16 fps
     assert real_fps(info, "run", 12) == 8.0
     assert real_fps("", "idle", 6) == 6
+
+
+def test_item_held_and_delete(tmp_path):
+    from app.generate import workflows as w
+    from app.generate.jobs import GenQueue, pose_path
+    q = GenQueue(tmp_path, lambda: None, lambda: {}, poll=0.01)
+    q.lib.save_character("Mai", "a girl", "hd", b"png")
+    q.lib.save_character("Kiem go", "a wooden sword", "hd", b"png", kind="item")
+    js = q.submit("kiem_go", ["coin / item spin"], "side view", "hd", "", "", 1, 1)
+    assert js[0].view == "keep facing direction" and not js[0].use_pose and js[0].held == ""
+    js = q.submit("mai", ["walk"], "side view", "hd", "", "", 1, 1, use_pose=False, held="kiem_go")
+    assert js[0].use_pose and js[0].held == "kiem_go"
+    assert pose_path(q.lib.char_dir("mai"), "side view", "kiem_go").name.startswith("side_view__cam_kiem_go")
+    try:
+        q.submit("mai", ["walk"], "side view", "hd", "", "", 1, 1, held="mai")
+        raise AssertionError("phải từ chối")
+    except ValueError:
+        pass
+    g = w.build_pose(w.load_edit_template("hd"), image="a.png", view="side view", style="hd", seed=1, prefix="p",
+                     model_files={}, item_image="sword.png", item_desc="a wooden sword")
+    loads = [n["inputs"]["image"] for n in g.values() if n["class_type"] == "LoadImage"]
+    assert loads == ["a.png", "sword.png"]
+    assert "holding a wooden sword" in next(n["inputs"]["text"] for n in g.values() if n["class_type"] == "CLIPTextEncode"
+                                            and isinstance(n["inputs"].get("text"), str))
+    g = w.build(w.load_template("hd", True), image="x", subject="a girl", action="idle", view="side view",
+                custom_motion="", style="hd", seed=1, prefix="sprite_studio/a/i", model_files={}, held="a wooden sword")
+    assert "holding a wooden sword" in g["5"]["inputs"]["subject"]
+    q.delete_character("mai")
+    assert not q.lib.char_dir("mai").exists() and not [j for j in q.jobs.values() if j.character == "mai"]
+    assert list((tmp_path / "trash").glob("mai_*/jobs.json"))

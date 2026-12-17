@@ -1,3 +1,4 @@
+[hidden] { display:none !important; }
 header { position:sticky; top:0; z-index:2; }
 .pill { margin-left:auto; font-size:13px; padding:3px 10px; border-radius:999px; border:1px solid var(--line); color:var(--mute); }
 .pill.ok { color:var(--ok); border-color:var(--ok); }
@@ -17,7 +18,7 @@ form .row { margin-top:12px; }
 .chips label { flex-direction:row; align-items:center; margin:0; padding:4px 10px; border:1px solid var(--line); border-radius:999px; cursor:pointer; color:var(--ink); font-size:13px; }
 .chips input { display:none; }
 .chips label.on { background:var(--accent); border-color:var(--accent); color:#fff; }
-.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+.grid2 { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:0 10px; }
 .wide { width:100%; margin-top:14px; }
 .results-head { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 .results-head h2 { margin:0; }

@@ -72,6 +72,7 @@ class GenJob:
     use_pose: bool = True           # animation bắt đầu từ ảnh tư thế đã chuẩn bị thay vì ảnh gốc
     smooth: str = "normal"          # normal | smooth | very_smooth
     hd_size: int = 384
+    held: str = ""                  # slug vật phẩm nhân vật cầm trên tay ("" = không cầm)
 
     def to_dict(self):
         return asdict(self)
@@ -100,12 +101,13 @@ class Library:
         f = self.char_dir(slug) / "character.json"
         return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
 
-    def save_character(self, name: str, subject: str, style: str, image: bytes | None) -> dict:
+    def save_character(self, name: str, subject: str, style: str, image: bytes | None,
+                       kind: str = "character") -> dict:
         slug = slugify(name)
         d = self.char_dir(slug)
         d.mkdir(parents=True, exist_ok=True)
         info = self.get_character(slug) or {"slug": slug, "created": time.time()}
-        info.update(name=name, subject=subject, style=style)
+        info.update(name=name, subject=subject, style=style, kind=kind)
         if image:
             (d / "source.png").write_bytes(image)
             info["has_image"] = True
@@ -117,21 +119,36 @@ class Library:
         return info
 
 
+    def delete_character(self, slug: str, jobs: list[dict] | None = None) -> Path | None:
+        """Chuyển thư mục nhân vật vào data/trash/<tên>_<thời gian>/ (lỡ tay còn lấy lại được)."""
+        import shutil
+        d = self.char_dir(slug)
+        if not (d.is_dir() and d.resolve().parent == self.root.resolve()):
+            return None
+        trash = self.root.parent / "trash" / f"{slug}_{time.strftime('%Y%m%d-%H%M%S')}"
+        trash.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(d), str(trash))
+        if jobs is not None:
+            (trash / "jobs.json").write_text(json.dumps(jobs, ensure_ascii=False, indent=1), encoding="utf-8")
+        return trash
+
+
 POSE_VERSION = 2   # tăng khi đổi cách tạo ảnh tư thế: ảnh cũ sẽ được tạo lại
 
 
-def pose_path(char_dir: Path, view: str) -> Path:
-    return char_dir / "poses" / f"{slugify(view)}.v{POSE_VERSION}.png"
+def pose_path(char_dir: Path, view: str, held: str = "") -> Path:
+    tail = f"__cam_{slugify(held)}" if held else ""
+    return char_dir / "poses" / f"{slugify(view)}{tail}.v{POSE_VERSION}.png"
 
 
 def prev_pose_path(pose: Path) -> Path:
     return pose.with_name(pose.stem + "_prev.png")
 
 
-def edit_pose(char_dir: Path, view: str, op: str) -> None:
+def edit_pose(char_dir: Path, view: str, op: str, held: str = "") -> None:
     """op='flip': lật ngang (nhân vật quay sai hướng); op='undo': đổi chỗ với bản vẽ trước."""
     from PIL import Image
-    p = pose_path(char_dir, view)
+    p = pose_path(char_dir, view, held)
     if not p.is_file():
         raise ValueError("Chưa có ảnh tư thế cho góc nhìn này")
     if op == "flip":
@@ -184,31 +201,55 @@ class GenQueue:
         tmp.replace(self.index)
 
     # ---------- thao tác ----------
-    def submit_pose(self, character: str, view: str, style: str, subject: str, seed: int | None = None) -> GenJob:
+    def submit_pose(self, character: str, view: str, style: str, subject: str, seed: int | None = None,
+                    held: str = "") -> GenJob:
         if not self.lib.get_character(character):
             raise ValueError("Chưa có nhân vật này")
         if view not in workflows.VIEW_TEXT:
             raise ValueError("Góc nhìn này không cần chuẩn bị tư thế")
+        self._check_held(held)
         j = GenJob(id=uuid.uuid4().hex[:10], character=character, action="pose", view=view, style=style,
                    seed=seed if seed is not None else int(time.time() * 1000) % 2**31, subject=subject,
-                   kind="pose", loop=False)
+                   kind="pose", loop=False, held=held)
         with self.lock:
             self.jobs[j.id] = j
         self._save()
         self.wake.set()
         return j
 
+    def _check_held(self, held: str) -> None:
+        if held:
+            it = self.lib.get_character(held)
+            if not it or it.get("kind") != "item":
+                raise ValueError("Không có vật phẩm này")
+
+    def delete_character(self, slug: str) -> Path | None:
+        """Xoá nhân vật/vật phẩm cùng mọi kết quả (chuyển vào data/trash); huỷ các lượt đang chờ của nó."""
+        for j in [j for j in self.jobs.values() if j.character == slug]:
+            self.cancel(j.id)
+        with self.lock:
+            removed = [self.jobs.pop(k).to_dict() for k in [k for k, j in self.jobs.items() if j.character == slug]]
+        trash = self.lib.delete_character(slug, removed)
+        self._save()
+        return trash
+
     def submit(self, character: str, actions: list[str], view: str, style: str, subject: str,
                custom_motion: str, variants: int, seed: int | None, frames: int = 33,
-               use_pose: bool = True, smooth: str = "normal", hd_size: int = 384) -> list[GenJob]:
+               use_pose: bool = True, smooth: str = "normal", hd_size: int = 384, held: str = "") -> list[GenJob]:
         if smooth not in workflows.SMOOTHNESS:
             raise ValueError("Độ mượt không hợp lệ")
         if hd_size not in workflows.HD_SIZES:
             raise ValueError("Kích thước HD không hợp lệ")
         if smooth == "very_smooth":
             frames = max(frames, 49)     # đủ khung video để chọn x3 frame sprite
-        if not self.lib.get_character(character):
+        char = self.lib.get_character(character)
+        if not char:
             raise ValueError("Chưa có nhân vật này")
+        if char.get("kind") == "item":           # vật phẩm: giữ nguyên ảnh gốc, không cầm gì
+            view, use_pose, held = "keep facing direction", False, ""
+        self._check_held(held)
+        if held:
+            use_pose = True                       # cầm vật phẩm: phải vẽ tư thế có vật phẩm trên tay
         if frames < 9 or frames > 81 or (frames - 1) % 4:
             raise ValueError("Số frame video phải dạng 4n+1, từ 9 đến 81")
         out = []
@@ -221,7 +262,8 @@ class GenQueue:
                     j = GenJob(id=uuid.uuid4().hex[:10], character=character, action=a, view=view,
                                style=style, seed=base_seed + v * 7919, subject=subject,
                                custom_motion=custom_motion, loop=workflows.ACTIONS[a][1], frames=frames,
-                               use_pose=use_pose and view in workflows.VIEW_TEXT, smooth=smooth, hd_size=hd_size)
+                               use_pose=use_pose and view in workflows.VIEW_TEXT, smooth=smooth, hd_size=hd_size,
+                               held=held if view in workflows.VIEW_TEXT else "")
                     self.jobs[j.id] = j
                     out.append(j)
         self._save()
@@ -367,10 +409,19 @@ class GenQueue:
     def _make_pose(self, j: GenJob, c: ComfyClient, seed: int) -> Path:
         """Vẽ lại nhân vật đúng góc nhìn, dáng đứng tự nhiên; lưu vào poses/<góc nhìn>.png."""
         src = self.lib.char_dir(j.character) / "source.png"
-        image = c.upload_image(src.read_bytes(), f"{j.character}.png")
+        plain = pose_path(self.lib.char_dir(j.character), j.view)
+        # cầm vật phẩm: vẽ từ tư thế không cầm (đã đúng góc nhìn) nếu có, chỉ thêm vật phẩm vào tay
+        first = plain if j.held and plain.is_file() else src
+        image = c.upload_image(first.read_bytes(), f"{j.character}.png")
+        item_image, item_desc = "", ""
+        if j.held:
+            it = self.lib.get_character(j.held) or {}
+            item_image = c.upload_image((self.lib.char_dir(j.held) / "source.png").read_bytes(), f"{j.held}.png")
+            item_desc = it.get("subject") or it.get("name") or "the item"
         g = workflows.build_pose(workflows.load_edit_template(j.style), image=image, view=j.view, style=j.style,
                                  seed=seed, prefix=f"sprite_studio/{j.character}/pose_{j.id}",
-                                 model_files=self.model_files_fn(), backdrop=post.pick_backdrop(src))
+                                 model_files=self.model_files_fn(), backdrop=post.pick_backdrop(src),
+                                 item_image=item_image, item_desc=item_desc)
         h = self._wait(j, c, g)
         imgs = [im for out in h.get("outputs", {}).values() for im in out.get("images", [])]
         ref = next((im for im in imgs if "_raw" not in im["filename"]), None)
@@ -379,7 +430,7 @@ class GenQueue:
             raise ComfyError("Không thấy ảnh tư thế trong kết quả của ComfyUI")
         base = re.sub(r"(_x\d+)?\.png$", "", ref["filename"])
         data = c.view(base + ".png", ref.get("subfolder", ""))
-        out = pose_path(self.lib.char_dir(j.character), j.view)
+        out = pose_path(self.lib.char_dir(j.character), j.view, j.held)
         out.parent.mkdir(parents=True, exist_ok=True)
         if out.is_file():                    # giữ bản trước để quay lại nếu bản mới tệ hơn
             prev_pose_path(out).write_bytes(out.read_bytes())
@@ -412,7 +463,7 @@ class GenQueue:
                 return
             start = self.lib.char_dir(j.character) / "source.png"
             if j.use_pose:
-                start = pose_path(self.lib.char_dir(j.character), j.view)
+                start = pose_path(self.lib.char_dir(j.character), j.view, j.held)
                 if not start.is_file():          # chưa có ảnh tư thế cho góc nhìn này: tạo trước
                     start = self._make_pose(j, c, j.seed)
                     self._set_status(j, "submitting")
@@ -422,7 +473,7 @@ class GenQueue:
             g = workflows.build(tpl, image=image, subject=j.subject, action=j.action, view=j.view,
                                 custom_motion=j.custom_motion, style=j.style, seed=j.seed, prefix=prefix,
                                 model_files=self.model_files_fn(), frames=j.frames, smooth=j.smooth,
-                                hd_size=j.hd_size, backdrop=post.pick_backdrop(start))
+                                hd_size=j.hd_size, backdrop=post.pick_backdrop(start), held=self._held_desc(j))
             h = self._wait(j, c, g)
             self._set_status(j, "saving")
         except Cancelled:
@@ -448,6 +499,12 @@ class GenQueue:
             for r in raws:
                 (d / r).unlink(missing_ok=True)
         j.status, j.finished, j.position = "done", time.time(), None
+
+    def _held_desc(self, j: GenJob) -> str:
+        if not j.held:
+            return ""
+        it = self.lib.get_character(j.held) or {}
+        return it.get("subject") or it.get("name") or "an item"
 
     def _collect_raw(self, j: GenJob, c: ComfyClient, h: dict) -> list[str]:
         """Tải các frame thô (còn nền) của bản HD, theo thứ tự."""
