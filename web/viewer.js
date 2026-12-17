@@ -31,10 +31,43 @@ async function load() {
   }))).then((ims) => { a.images = ims.filter((im) => im.naturalWidth); })));
   anims = anims.filter((a) => a.images.length);
   anims.forEach((a) => seqOn.add(a.action));
-  $("#zoom").value = data.character.style === "hd" ? 1 : 2;
+  anims.forEach((a) => { a.footPad = bottomPad(a.images); });
+  fitZoom();
   renderList();
   resetPlayer();
 }
+
+// số hàng trong suốt dưới chân (lấy frame có chân thấp nhất), để chân chạm đúng mặt đất
+function bottomPad(images) {
+  let pad = Infinity;
+  const c = document.createElement("canvas"), g = c.getContext("2d", { willReadFrequently: true });
+  for (const im of images) {
+    c.width = im.naturalWidth; c.height = im.naturalHeight;
+    g.clearRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0);
+    let px;
+    try { px = g.getImageData(0, 0, c.width, c.height).data; } catch (_) { return 0; }
+    let y = c.height - 1;
+    for (; y >= 0; y--) {
+      let hit = false;
+      for (let x = 0; x < c.width; x++) if (px[(y * c.width + x) * 4 + 3] > 40) { hit = true; break; }
+      if (hit) break;
+    }
+    pad = Math.min(pad, c.height - 1 - y);
+  }
+  return Number.isFinite(pad) ? Math.max(0, pad) : 0;
+}
+
+// phóng to vừa khung: nhân vật cao nhất chiếm khoảng 85% phần trời
+function fitZoom() {
+  const maxH = Math.max(1, ...anims.flatMap((a) => a.images.map((im) => im.naturalHeight - (a.footPad || 0))));
+  const avail = (cv.height / (window.devicePixelRatio || 1)) * 0.78 * 0.85;
+  const want = data.character.style === "hd" ? 1 : 2;
+  const z = Math.max(0.2, Math.min(want, Math.floor((avail / maxH) * 20) / 20));
+  $("#zoom").value = z;
+}
+let userZoom = false;   // người dùng kéo thanh phóng to thì thôi tự canh
+$("#zoom").addEventListener("input", () => { userZoom = true; });
+window.addEventListener("resize", () => setTimeout(() => { if (!userZoom && anims.length) fitZoom(); }, 0));
 
 function find(...names) { return anims.find((a) => names.includes(a.action)); }
 
@@ -205,7 +238,8 @@ function drawSprite(a, idx, cx, groundY, dir = 1, alpha = 1) {
   ctx.imageSmoothingEnabled = data.character.style === "hd";
   ctx.translate(Math.round(cx), Math.round(groundY));
   if (dir < 0) ctx.scale(-1, 1);
-  ctx.drawImage(im, Math.round(-w / 2), Math.round(-h), Math.round(w), Math.round(h));   // căn giữa đáy: chân chạm đất
+  const pad = (a.footPad || 0) * z;
+  ctx.drawImage(im, Math.round(-w / 2), Math.round(-h + pad), Math.round(w), Math.round(h));   // căn giữa đáy: chân chạm đất
   ctx.restore();
 }
 
