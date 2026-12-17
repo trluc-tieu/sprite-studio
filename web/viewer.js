@@ -259,3 +259,13 @@ function tick(now) {
 cv.tabIndex = 0;
 resize();
 load().then(() => requestAnimationFrame(tick));
+
+// nhãn nơi đang chạy: Máy này / Google Colab, kèm tên GPU
+fetch("/api/gen/options").then((r) => r.json()).then((o) => {
+  const where = o.host === "colab" ? "Google Colab" : "Máy này";
+  const pill = document.createElement("span");
+  pill.className = "pill ok";
+  pill.textContent = where + (o.gpu ? ` · ${o.gpu}` : "");
+  document.querySelector("header")?.appendChild(pill);
+  document.title = `Sprite Studio (${where})`;
+}).catch(() => {});

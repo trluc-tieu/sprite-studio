@@ -46,3 +46,5 @@ code { background:var(--line); padding:1px 5px; border-radius:4px; }
 .support.exp { border-left-color:var(--warn); }
 .support.bad { border-left-color:var(--bad); }
 .support ul { margin:6px 0 0; padding-left:18px; }
+.pill { margin-left:auto; font-size:13px; padding:3px 10px; border-radius:999px; border:1px solid var(--line); color:var(--mute); }
+.pill.ok { color:var(--ok, #2e7d32); border-color:var(--ok, #2e7d32); }

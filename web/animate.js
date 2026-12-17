@@ -14,7 +14,13 @@ async function api(path, opts = {}) {
 async function init() {
   opts = await api("/api/gen/options");
   const st = $("#comfy-state");
-  st.textContent = opts.comfy_url ? "ComfyUI đang chạy" : "ComfyUI chưa chạy";
+  const where = opts.host === "colab" ? "Google Colab" : "Máy này";
+  st.textContent = (opts.comfy_url ? `ComfyUI đang chạy · ${where}` : `ComfyUI chưa chạy · ${where}`)
+    + (opts.gpu ? ` · ${opts.gpu}` : "");
+  st.title = opts.host === "colab"
+    ? "Đang dùng GPU của Google Colab. Nhân vật và kết quả lưu trên Google Drive."
+    : "Đang dùng ComfyUI trên máy này. Nhân vật và kết quả lưu trong thư mục data.";
+  document.title = `Sprite Studio (${where})`;
   st.className = "pill " + (opts.comfy_url ? "ok" : "bad");
   if (!opts.animation_ok || !opts.ready) {
     const w = document.createElement("div");

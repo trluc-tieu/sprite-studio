@@ -158,8 +158,12 @@ gen = GenQueue(config.DATA_DIR, comfy_url, model_files)
 @app.get("/api/gen/options")
 def api_gen_options():
     _, comfy = _current()
-    rep = scanner.scan(comfy, detect.read_hardware(comfy.models_dir if comfy else None))
+    hw = detect.read_hardware(comfy.models_dir if comfy else None)
+    rep = scanner.scan(comfy, hw)
+    gpu = hw.gpus[0]["name"] if hw.gpus else ""
     return {
+        "host": "colab" if _on_colab() else "local",
+        "gpu": gpu,
         "support": rep["support"],
         "animation_ok": rep["animation_ok"],
         "ready": rep["ready"],
@@ -167,6 +171,11 @@ def api_gen_options():
         "views": workflows.VIEWS,
         "comfy_url": comfy_url(),
     }
+
+
+def _on_colab() -> bool:
+    import os
+    return bool(os.environ.get("COLAB_RELEASE_TAG") or os.environ.get("COLAB_GPU")) or Path("/content").is_dir()
 
 
 @app.get("/api/characters")
