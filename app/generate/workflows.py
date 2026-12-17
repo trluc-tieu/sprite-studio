@@ -97,12 +97,24 @@ VIEW_TEXT = {
 }
 
 
-def pose_prompt(view: str, style: str) -> str:
+def pose_prompt(view: str, style: str, backdrop: str = "gray") -> str:
     art = "pixel art style, same outline" if style == "pixel" else "hand-painted art style"
     return (f"Redraw the character in image 1 in {VIEW_TEXT.get(view, view)}, standing in a natural relaxed ready "
             "stance: arms lowered and relaxed at the sides, legs slightly apart, weight balanced. Not a T-pose, "
             "arms are not stretched out. Keep exactly the same character design, outfit, colors, proportions, "
-            f"size and {art}. Full body, centered, plain gray background.")
+            f"size and {art}. Full body, centered, plain solid {backdrop} background, no ground shadow.")
+
+
+def _apply_backdrop(g: dict, backdrop: str) -> None:
+    """Màu nền khi tạo (để tách nhân vật): chọn theo nhân vật, khác xa màu trang phục.
+    Tắt xoá bóng đổ của bản HD: bước đó xoá nhầm phần vải sáng màu có bóng xám ở gấu váy."""
+    for n in g.values():
+        if n["class_type"] in ("SK_ToCanvas", "SK_HDCanvas", "SK_AnimationPreset"):
+            n["inputs"]["background"] = backdrop
+        if n["class_type"] == "SK_HDCutout" and n["inputs"].get("mode") != "none":
+            n["inputs"]["remove_shadow"] = False
+        if n["class_type"] == "SK_Stabilize":
+            n["inputs"]["anchor"] = "none"       # chống rung làm sau, trong post.py
 
 
 def _read(name: str) -> dict:
@@ -131,7 +143,7 @@ def _rename_models(g: dict, model_files: dict[str, str]) -> None:
 
 
 def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, prefix: str,
-               model_files: dict[str, str]) -> dict:
+               model_files: dict[str, str], backdrop: str = "gray") -> dict:
     """Vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose) bằng FLUX.2 klein, trước khi tạo animation.
     Dùng mẫu chỉnh sửa của SpriteKiln, bỏ ảnh tham chiếu thứ hai."""
     g = copy.deepcopy(template)
@@ -169,7 +181,8 @@ def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, 
     g[main_id]["inputs"]["image"] = image
     for n in _nodes(g, "CLIPTextEncode"):
         if isinstance(n["inputs"].get("text"), str):
-            n["inputs"]["text"] = pose_prompt(view, style)
+            n["inputs"]["text"] = pose_prompt(view, style, backdrop)
+    _apply_backdrop(g, backdrop)
     for n in _nodes(g, "RandomNoise"):
         n["inputs"]["noise_seed"] = seed
     g[keep]["inputs"]["filename_prefix"] = prefix
@@ -194,7 +207,7 @@ def _prune(g: dict) -> None:
 
 def build(template: dict, *, image: str, subject: str, action: str, view: str, custom_motion: str,
           style: str, seed: int, prefix: str, model_files: dict[str, str], frames: int = 33,
-          smooth: str = "normal", hd_size: int = 384) -> dict:
+          smooth: str = "normal", hd_size: int = 384, backdrop: str = "gray") -> dict:
     """Trả về workflow đã điền. model_files: id mô hình -> tên file như ComfyUI thấy (vd. 'x.gguf')."""
     if action not in ACTIONS:
         raise ValueError(f"Hành động không hợp lệ: {action}")
@@ -225,6 +238,7 @@ def build(template: dict, *, image: str, subject: str, action: str, view: str, c
                 src = g.get(n["inputs"]["out_long_side"][0])
                 if src and src["class_type"] == "PrimitiveInt":
                     src["inputs"]["value"] = hd_size
+    _apply_backdrop(g, backdrop)
     _rename_models(g, model_files)
     for n in _nodes(g, "SK_SavePixelArt"):
         n["inputs"]["filename_prefix"] = prefix

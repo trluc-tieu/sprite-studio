@@ -13,7 +13,7 @@ import pytest
 from PIL import Image
 
 from app.generate import export, workflows
-from app.generate.jobs import GenQueue, slugify
+from app.generate.jobs import GenQueue, pose_path, slugify
 
 N_FRAMES, FW, FH = 4, 32, 40
 
@@ -185,7 +185,7 @@ def test_full_flow_and_exports(tmp_path, comfy):
     assert j.loop is True and js[2].loop is False
     # job đầu tự vẽ tư thế side view trước, các job sau dùng lại: 1 lượt tư thế + 4 lượt animation
     assert len(FakeComfy.prompts) == 5
-    assert (q.lib.char_dir("hiep_si") / "poses" / "side_view.png").is_file()
+    assert (pose_path(q.lib.char_dir("hiep_si"), "side view")).is_file()
     pose_prompts = [p for p in FakeComfy.prompts.values() if any(n["class_type"] == "ReferenceLatent" for n in p.values())]
     assert len(pose_prompts) == 1
     # vẽ lại tư thế theo yêu cầu
@@ -198,7 +198,7 @@ def test_full_flow_and_exports(tmp_path, comfy):
     assert [x.id for x in q.list("hiep_si", "pose")] == [pj.id]
     # đổi ảnh gốc thì xoá ảnh tư thế cũ
     q.lib.save_character("Hiệp sĩ", "a knight", "pixel", png(64, 64))
-    assert not (q.lib.char_dir("hiep_si") / "poses" / "side_view.png").exists()
+    assert not (pose_path(q.lib.char_dir("hiep_si"), "side view")).exists()
 
     # chọn bản thứ hai của walk: bản đầu tự bỏ chọn
     q.set_chosen(js[0].id, True)

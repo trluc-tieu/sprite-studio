@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from . import workflows
+from . import post, workflows
 from .comfy_client import ComfyClient, ComfyError
 
 ACTIVE = ("queued", "submitting", "waiting", "running", "saving")
@@ -99,8 +99,11 @@ class Library:
         return info
 
 
+POSE_VERSION = 2   # tăng khi đổi cách tạo ảnh tư thế: ảnh cũ sẽ được tạo lại
+
+
 def pose_path(char_dir: Path, view: str) -> Path:
-    return char_dir / "poses" / f"{slugify(view)}.png"
+    return char_dir / "poses" / f"{slugify(view)}.v{POSE_VERSION}.png"
 
 
 class GenQueue:
@@ -297,7 +300,7 @@ class GenQueue:
         image = c.upload_image(src.read_bytes(), f"{j.character}.png")
         g = workflows.build_pose(workflows.load_edit_template(j.style), image=image, view=j.view, style=j.style,
                                  seed=seed, prefix=f"sprite_studio/{j.character}/pose_{j.id}",
-                                 model_files=self.model_files_fn())
+                                 model_files=self.model_files_fn(), backdrop=post.pick_backdrop(src))
         h = self._wait(j, c, g)
         ref = next((im for out in h.get("outputs", {}).values() for im in out.get("images", [])), None)
         if not ref:
@@ -333,12 +336,19 @@ class GenQueue:
             g = workflows.build(tpl, image=image, subject=j.subject, action=j.action, view=j.view,
                                 custom_motion=j.custom_motion, style=j.style, seed=j.seed, prefix=prefix,
                                 model_files=self.model_files_fn(), frames=j.frames, smooth=j.smooth,
-                                hd_size=j.hd_size)
+                                hd_size=j.hd_size, backdrop=post.pick_backdrop(start))
             h = self._wait(j, c, g)
         except Cancelled:
             return
         j.status = "saving"
         j.outputs = self._collect(j, c, h)
+        try:
+            st = post.stabilize_result(self.result_dir(j), j.outputs["frames"], j.loop,
+                                       gif_scale=8 if j.style == "pixel" else 1)
+            if st:
+                j.outputs.update(w=st["w"], h=st["h"])
+        except Exception as e:  # noqa: BLE001 - chống rung hỏng thì vẫn giữ kết quả gốc
+            j.outputs["post_error"] = str(e)
         j.status, j.finished, j.position = "done", time.time(), None
 
     def _collect(self, j: GenJob, c: ComfyClient, h: dict) -> dict:
