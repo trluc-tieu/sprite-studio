@@ -107,3 +107,43 @@ def test_edit_pose_flip_and_undo(tmp_path):
     cur = p.read_bytes()
     edit_pose(tmp_path, "side view", "undo")
     assert p.read_bytes() == b"old" and prev_pose_path(p).read_bytes() == cur
+
+
+def test_recover_keeps_dangling_ornament_drops_shadow():
+    green = (0, 177, 64)
+    raw = np.zeros((100, 100, 3), np.uint8)
+    raw[:] = green
+    raw[20:80, 40:60] = (220, 130, 150)          # nhân vật
+    raw[30:34, 30:33] = (230, 190, 60)            # trâm vàng lủng lẳng, tách rời 7 điểm
+    raw[80:84, 30:70] = (0, 90, 30)               # bóng đổ xanh đậm dưới chân
+    cut = np.zeros((100, 100, 4), np.uint8)
+    cut[..., :3] = raw
+    cut[20:80, 40:60, 3] = 255                    # mặt nạ bỏ mất trâm
+    n = post.recover(cut, raw, reach=25)
+    assert cut[32, 31, 3] == 255 and cut[82, 50, 3] == 0 and n == 12
+
+
+def test_finish_hd_recovers_trims_and_resizes(tmp_path):
+    green = (0, 177, 64)
+    frames, raws = [], []
+    for i in range(6):
+        raw = np.zeros((200, 200, 3), np.uint8)
+        raw[:] = green
+        raw[40:160, 80:120] = (220, 130, 150)
+        raw[60:64, 70:73] = (230, 190, 60)
+        cut = np.zeros((200, 200, 4), np.uint8)
+        cut[..., :3] = raw
+        cut[40:160, 80:120, 3] = 255
+        if i % 2:
+            cut[60:64, 70:73, 3] = 255            # khung có, khung không: chớp tắt
+        frames.append(f"f{i:02d}.png")
+        raws.append(f"raw{i:02d}.png")
+        Image.fromarray(cut, "RGBA").save(tmp_path / frames[-1])
+        Image.fromarray(raw).save(tmp_path / raws[-1])
+    (tmp_path / "sheet.json").write_text(json.dumps({"frames": {f"a {i}.png": {"frame": {}, "duration": 100}
+                                                                for i in range(6)}, "meta": {}}))
+    st = post.finish_hd(tmp_path, frames, raws, loop=True, long_side=64)
+    assert max(st["w"], st["h"]) == 64
+    alphas = [np.asarray(Image.open(tmp_path / f))[..., 3] for f in frames]
+    counts = [int((a > 128).sum()) for a in alphas]
+    assert max(counts) - min(counts) <= 2       # trâm có đủ ở mọi khung

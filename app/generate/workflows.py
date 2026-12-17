@@ -109,6 +109,7 @@ def pose_prompt(view: str, style: str, backdrop: str = "gray") -> str:
 
 
 RAW_POSE_NODE = "sprite_studio_raw"
+RAW_FRAMES_NODE = "sprite_studio_raw_frames"
 
 
 def _apply_backdrop(g: dict, backdrop: str) -> None:
@@ -260,10 +261,21 @@ def build(template: dict, *, image: str, subject: str, action: str, view: str, c
                 src = g.get(n["inputs"]["out_long_side"][0])
                 if src and src["class_type"] == "PrimitiveInt":
                     src["inputs"]["value"] = hd_size
+    if style == "hd":
+        # HD: ComfyUI trả frame chưa cắt khung kèm ảnh thô (còn nền); post.finish_hd lấy lại chi tiết nhỏ
+        # bị mặt nạ bỏ sót từng khung (trang sức chớp tắt), chống trôi, rồi mới cắt khung và thu nhỏ.
+        sel = next((k for k, n in g.items() if n["class_type"] == "SK_FrameSelect"), None)
+        if sel and any(n["class_type"] == "SK_HDCutout" for n in g.values()):
+            for n in _nodes(g, "SK_HDCutout"):
+                n["inputs"].update(trim=False, out_long_side=0)
+            g[RAW_FRAMES_NODE] = {"class_type": "SK_SavePixelArt", "inputs": {
+                "images": [sel, 0], "filename_prefix": prefix + "_raw", "upscale": 1,
+                "as_animation": False, "fps": 8.0, "sheet_columns": 0}}
     _apply_backdrop(g, backdrop)
     _rename_models(g, model_files)
-    for n in _nodes(g, "SK_SavePixelArt"):
-        n["inputs"]["filename_prefix"] = prefix
+    for k, n in g.items():
+        if n["class_type"] == "SK_SavePixelArt" and k != RAW_FRAMES_NODE:
+            n["inputs"]["filename_prefix"] = prefix
     for n in _nodes(g, "SaveAnimatedWEBP"):
         n["inputs"]["filename_prefix"] = prefix + "_raw"
     return g

@@ -101,25 +101,13 @@ def _shift(img: Image.Image, dx: int, dy: int, pad: int) -> Image.Image:
     return canvas
 
 
-def stabilize_result(d: Path, frames: list[str], loop: bool, gif_scale: int = 1) -> dict | None:
-    """Căn lại các frame trong thư mục kết quả, ghi đè fNN.png, sheet.png, sheet.json, preview.gif.
-    Trả về {'w','h','offsets'} hoặc None nếu không cần."""
-    if len(frames) < 3:
-        return None
-    imgs = [Image.open(d / f).convert("RGBA") for f in frames]
-    if len({im.size for im in imgs}) != 1:
-        return None
-    anchors = [_anchor(np.asarray(im)[..., 3]) for im in imgs]
-    offs = drift_offsets(anchors, loop)
-    pad = max(max(abs(x), abs(y)) for x, y in offs)
-    if pad == 0:
-        return {"w": imgs[0].width, "h": imgs[0].height, "offsets": offs}
-    out = [_shift(im, dx, dy, pad) for im, (dx, dy) in zip(imgs, offs)]
-    for f, im in zip(frames, out):
+def write_result(d: Path, frames: list[str], imgs: list[Image.Image], gif_scale: int = 1) -> tuple[int, int]:
+    """Ghi lại fNN.png, sheet.png (một hàng), sheet.json, preview.gif từ danh sách ảnh cùng cỡ."""
+    for f, im in zip(frames, imgs):
         im.save(d / f)
-    w, h = out[0].size
-    sheet = Image.new("RGBA", (w * len(out), h), (0, 0, 0, 0))
-    for i, im in enumerate(out):
+    w, h = imgs[0].size
+    sheet = Image.new("RGBA", (w * len(imgs), h), (0, 0, 0, 0))
+    for i, im in enumerate(imgs):
         sheet.paste(im, (i * w, 0))
     sheet.save(d / "sheet.png")
     meta_p = d / "sheet.json"
@@ -135,8 +123,65 @@ def stabilize_result(d: Path, frames: list[str], loop: bool, gif_scale: int = 1)
             dur = fr.get("duration", dur)
         meta.setdefault("meta", {})["size"] = {"w": sheet.width, "h": sheet.height}
         meta_p.write_text(json.dumps(meta, indent=1), encoding="utf-8")
-    write_gif(d / "preview.gif", out, dur, gif_scale)
+    write_gif(d / "preview.gif", imgs, dur, gif_scale)
+    return w, h
+
+
+def stabilize_frames(imgs: list[Image.Image], loop: bool) -> tuple[list[Image.Image], list[tuple[int, int]]]:
+    anchors = [_anchor(np.asarray(im)[..., 3]) for im in imgs]
+    offs = drift_offsets(anchors, loop)
+    pad = max(max(abs(x), abs(y)) for x, y in offs)
+    if pad == 0:
+        return imgs, offs
+    return [_shift(im, dx, dy, pad) for im, (dx, dy) in zip(imgs, offs)], offs
+
+
+def stabilize_result(d: Path, frames: list[str], loop: bool, gif_scale: int = 1) -> dict | None:
+    """Căn lại các frame trong thư mục kết quả, ghi đè fNN.png, sheet.png, sheet.json, preview.gif.
+    Trả về {'w','h','offsets'} hoặc None nếu không cần."""
+    if len(frames) < 3:
+        return None
+    imgs = [Image.open(d / f).convert("RGBA") for f in frames]
+    if len({im.size for im in imgs}) != 1:
+        return None
+    out, offs = stabilize_frames(imgs, loop)
+    if out is imgs:
+        return {"w": imgs[0].width, "h": imgs[0].height, "offsets": offs}
+    w, h = write_result(d, frames, out, gif_scale)
     return {"w": w, "h": h, "offsets": offs}
+
+
+def finish_hd(d: Path, frames: list[str], raws: list[str], loop: bool, long_side: int, margin: int = 8) -> dict:
+    """Bản HD: lấy lại chi tiết bị mặt nạ bỏ sót từng khung (trang sức, vải mỏng) từ ảnh thô còn nền,
+    chống trôi, rồi cắt khung chung và thu về long_side. Các frame vào chưa cắt khung, cùng cỡ với ảnh thô."""
+    imgs = [Image.open(d / f).convert("RGBA") for f in frames]
+    if raws and len(raws) == len(frames):
+        fixed = []
+        for im, r in zip(imgs, raws):
+            raw = np.asarray(Image.open(d / r).convert("RGB"))
+            cut = np.asarray(im).copy()
+            if raw.shape[:2] == cut.shape[:2]:
+                recover(cut, raw, reach=25)
+            fixed.append(Image.fromarray(cut, "RGBA"))
+        imgs = fixed
+    if len(imgs) >= 3:
+        imgs, _ = stabilize_frames(imgs, loop)
+    # một khung cắt chung cho cả animation (giữ vị trí tương đối giữa các frame)
+    box = None
+    for im in imgs:
+        b = im.getchannel("A").point(lambda v: 255 if v >= 8 else 0).getbbox()
+        if b:
+            box = b if box is None else (min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3]))
+    if box:
+        W, H = imgs[0].size
+        box = (max(0, box[0] - margin), max(0, box[1] - margin), min(W, box[2] + margin), min(H, box[3] + margin))
+        imgs = [im.crop(box) for im in imgs]
+    scale = long_side / max(imgs[0].size) if long_side else 1
+    if scale < 1:
+        size = (max(1, round(imgs[0].width * scale)), max(1, round(imgs[0].height * scale)))
+        imgs = [im.resize(size, Image.LANCZOS) for im in imgs]
+    w, h = write_result(d, frames, imgs, 1)
+    return {"w": w, "h": h}
 
 
 def write_gif(path: Path, frames: list[Image.Image], duration: int, scale: int = 1) -> None:
@@ -179,32 +224,58 @@ def _components(mask: np.ndarray):
         yield np.array(ys), np.array(xs), edge
 
 
+def _dilate(mask: np.ndarray, r: int) -> np.ndarray:
+    out = mask.copy()
+    for _ in range(r):
+        m = out.copy()
+        m[1:] |= out[:-1]
+        m[:-1] |= out[1:]
+        m[:, 1:] |= out[:, :-1]
+        m[:, :-1] |= out[:, 1:]
+        out = m
+    return out
+
+
+def recover(cut: np.ndarray, raw: np.ndarray, tol: float = 0.12, reach: int = 1) -> int:
+    """Sửa tại chỗ ảnh RGBA `cut`: lấy lại từ ảnh thô `raw` (còn nền một màu) các vùng khác hẳn màu nền,
+    không thông ra viền ảnh và nằm trong `reach` điểm ảnh quanh nhân vật (reach > 1: cả chi tiết rời như
+    trang sức lủng lẳng). Trả về số điểm ảnh lấy lại."""
+    border = np.concatenate([raw[0], raw[-1], raw[:, 0], raw[:, -1]])
+    bg = np.median(border, axis=0)
+    lab, bgl = _oklab(raw), _oklab(bg)
+    far = np.sqrt(((lab - bgl) ** 2).sum(-1)) > tol
+    # bóng đổ dưới chân: cùng sắc màu với nền nhưng tối hơn, không lấy lại
+    bc = np.hypot(bgl[1], bgl[2])
+    if bc > 0.03:
+        cos = (lab[..., 1] * bgl[1] + lab[..., 2] * bgl[2]) / (np.hypot(lab[..., 1], lab[..., 2]) * bc + 1e-6)
+        far &= ~((cos > 0.9) & (lab[..., 0] < bgl[0] - 0.03))
+    fg = cut[..., 3] >= 128
+    if not fg.any():
+        return 0
+    near_fg = _dilate(fg, max(1, reach))
+    added = np.zeros_like(fg)
+    for ys, xs, edge in _components(far & ~fg):
+        if edge or len(ys) < 3 or not near_fg[ys, xs].any():
+            continue
+        cut[ys, xs, :3] = raw[ys, xs]
+        cut[ys, xs, 3] = 255
+        added[ys, xs] = True
+    if added.any() and bg[1] > max(bg[0], bg[2]) + 40:
+        # nền xanh lá: bỏ ám xanh ở mép phần vừa lấy lại
+        rim = added & _dilate(cut[..., 3] < 128, 2)
+        rgb = cut[..., :3].astype(np.int16)
+        g = np.minimum(rgb[..., 1], np.maximum(rgb[..., 0], rgb[..., 2]))
+        cut[..., 1] = np.where(rim, g, rgb[..., 1]).astype(np.uint8)
+    return int(added.sum())
+
+
 def merge_pose(cut_path: Path, raw_path: Path, tol: float = 0.12) -> int:
-    """Lấy lại phần nhân vật mà mặt nạ BiRefNet bỏ sót (váy trắng, vải mỏng...).
-    Ảnh thô có nền một màu đã chọn khác xa màu nhân vật, nên điểm nào khác hẳn màu nền, liền với nhân vật
-    và không thông ra viền ảnh thì chắc chắn là nhân vật. Trả về số điểm ảnh lấy lại."""
+    """Lấy lại phần nhân vật mà mặt nạ BiRefNet bỏ sót (váy trắng, vải mỏng...) cho ảnh tư thế."""
     cut = np.asarray(Image.open(cut_path).convert("RGBA")).copy()
     raw = np.asarray(Image.open(raw_path).convert("RGB"))
     if raw.shape[:2] != cut.shape[:2]:
         return 0
-    border = np.concatenate([raw[0], raw[-1], raw[:, 0], raw[:, -1]])
-    bg = np.median(border, axis=0)
-    far = np.sqrt(((_oklab(raw) - _oklab(bg)) ** 2).sum(-1)) > tol
-    fg = cut[..., 3] >= 128
-    if not fg.any():
-        return 0
-    near_fg = fg.copy()
-    near_fg[1:] |= fg[:-1]
-    near_fg[:-1] |= fg[1:]
-    near_fg[:, 1:] |= fg[:, :-1]
-    near_fg[:, :-1] |= fg[:, 1:]
-    added = 0
-    for ys, xs, edge in _components(far & ~fg):
-        if edge or not near_fg[ys, xs].any():
-            continue
-        cut[ys, xs, :3] = raw[ys, xs]
-        cut[ys, xs, 3] = 255
-        added += len(ys)
+    added = recover(cut, raw, tol, reach=6)
     if added:
         Image.fromarray(cut, "RGBA").save(cut_path)
     return added

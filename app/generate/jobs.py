@@ -428,14 +428,35 @@ class GenQueue:
         except Cancelled:
             return
         j.outputs = self._collect(j, c, h)
+        d = self.result_dir(j)
+        raws = self._collect_raw(j, c, h) if j.style == "hd" else []
         try:
-            st = post.stabilize_result(self.result_dir(j), j.outputs["frames"], j.loop,
-                                       gif_scale=8 if j.style == "pixel" else 1)
+            if j.style == "hd":
+                st = post.finish_hd(d, j.outputs["frames"], raws, j.loop, j.hd_size)
+            else:
+                st = post.stabilize_result(d, j.outputs["frames"], j.loop, gif_scale=8)
             if st:
                 j.outputs.update(w=st["w"], h=st["h"])
-        except Exception as e:  # noqa: BLE001 - chống rung hỏng thì vẫn giữ kết quả gốc
+        except Exception as e:  # noqa: BLE001 - xử lý thêm hỏng thì vẫn giữ kết quả gốc
             j.outputs["post_error"] = str(e)
+        finally:
+            for r in raws:
+                (d / r).unlink(missing_ok=True)
         j.status, j.finished, j.position = "done", time.time(), None
+
+    def _collect_raw(self, j: GenJob, c: ComfyClient, h: dict) -> list[str]:
+        """Tải các frame thô (còn nền) của bản HD, theo thứ tự."""
+        refs = sorted((im for out in h.get("outputs", {}).values() for im in out.get("images", [])
+                       if "_raw_" in im["filename"]), key=lambda im: im["filename"])
+        names = []
+        try:
+            for i, im in enumerate(refs):
+                name = f"raw{i:02d}.png"
+                (self.result_dir(j) / name).write_bytes(c.view(im["filename"], im.get("subfolder", "")))
+                names.append(name)
+        except Exception:  # noqa: BLE001
+            return names if len(names) == len(refs) else []
+        return names
 
     def _collect(self, j: GenJob, c: ComfyClient, h: dict) -> dict:
         """Tải sprite sheet, JSON, GIF và từng frame từ thư mục output của ComfyUI về thư viện."""
