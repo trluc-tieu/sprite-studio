@@ -30,24 +30,31 @@ if errorlevel 1 (
 if exist ".git" goto update
 
 echo [Sprite Studio] Tai ma nguon lan dau vao: %DIR%
-echo Repo la private: neu hien cua so dang nhap GitHub, hay dang nhap tai khoan co quyen xem repo.
 git init -q
-git remote add origin "%REPO%" 2>nul
+:update
+echo [Sprite Studio] Dang lay ban moi tu GitHub...
+rem Dat lai dia chi repo cho dung (thu muc co the duoc chep tu may khac)
+git remote remove origin >nul 2>nul
+git remote add origin "%REPO%"
 git fetch origin main
 if errorlevel 1 goto fail
+
+rem Neu co file da sua tay: cat vao git stash, khong mat
+git rev-parse -q --verify HEAD >nul 2>nul
+if errorlevel 1 goto checkout
+git branch -f sao-luu-truoc-cap-nhat HEAD >nul 2>nul
+git diff --quiet HEAD >nul 2>nul
+if errorlevel 1 (
+  echo Co file da sua trong thu muc nay: da cat vao git stash, ban cu o nhanh sao-luu-truoc-cap-nhat.
+  git stash push -q -m "sprite-studio truoc cap nhat"
+)
+
+:checkout
+rem Dua thu muc ve dung ban moi nhat tren GitHub (du dang o nhanh nao, du upstream hong)
 git checkout -q -f -B main origin/main
 if errorlevel 1 goto fail
 git branch -q --set-upstream-to=origin/main main
-goto deps
-
-:update
-echo [Sprite Studio] Dang lay ban moi tu GitHub...
-git pull --ff-only
-if errorlevel 1 (
-  echo Khong cap nhat duoc. Neu ban da sua file trong thu muc nay, sao luu roi chay: git stash
-  pause
-  exit /b 1
-)
+git log -1 --format="Ban hien tai: %%h %%s"
 
 :deps
 if exist ".venv\Scripts\python.exe" ".venv\Scripts\python.exe" -m pip install -q -r requirements.txt
@@ -59,8 +66,7 @@ exit /b 0
 :fail
 echo.
 echo Khong tai duoc tu GitHub. Kiem tra:
-echo  - Da dang nhap GitHub dung tai khoan co quyen xem repo trluc-tieu/sprite-studio
 echo  - Mang co vao duoc github.com
-echo Xoa thu muc .git vua tao roi chay lai neu can.
+echo  - Chay lai file nay sau khi co mang.
 pause
 exit /b 1
