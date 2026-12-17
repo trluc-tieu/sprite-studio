@@ -11,8 +11,7 @@ set "REPO=https://github.com/trluc-tieu/sprite-studio.git"
 rem Chay ban sao trong %TEMP% de file nay co the bi ghi de an toan khi cap nhat
 if /i not "%~1"=="--tmp" (
   copy /y "%~f0" "%TEMP%\sprite_studio_update.bat" >nul
-  call "%TEMP%\sprite_studio_update.bat" --tmp "%~dp0"
-  exit /b
+  "%TEMP%\sprite_studio_update.bat" --tmp "%~dp0"
 )
 set "DIR=%~2"
 cd /d "%DIR%"
