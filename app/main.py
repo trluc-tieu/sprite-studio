@@ -10,6 +10,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -21,6 +22,7 @@ from .generate.jobs import GenQueue, edit_pose, pose_path, prev_pose_path, slugi
 
 ROOT = Path(__file__).resolve().parent.parent
 app = FastAPI(title="Sprite Studio")
+app.add_middleware(GZipMiddleware, minimum_size=1024)   # đỡ chậm khi chạy qua đường truyền (Colab, LAN)
 jobs = JobManager(config.DATA_DIR / "cache")
 
 
@@ -47,6 +49,7 @@ def api_scan():
     server = detect.probe_server(cfg["comfy_urls"])
     classes = detect.server_node_classes(server["url"]) if server else None
     report = scanner.scan(comfy, hw, classes, cfg.get("optional_groups"))
+    _scan_cache["t"] = 0.0          # trang Thiết lập quét lại: bỏ kết quả nhớ tạm
     report["server"] = {"url": server["url"], "running": True} if server else {"running": False}
     report["optional_groups"] = cfg.get("optional_groups", [])
     job = jobs.active()
@@ -126,13 +129,26 @@ def comfy_url() -> str | None:
         return _probe_cache["url"]
 
 
+_scan_cache: dict = {"t": 0.0, "key": None, "val": None}
+_scan_lock = threading.Lock()
+
+
+def _cached_scan(comfy):
+    """Quét mô hình tốn thời gian (nhất là trên Google Drive): nhớ kết quả 60 giây."""
+    key = comfy.root if comfy else None
+    with _scan_lock:
+        if _scan_cache["key"] != key or time.time() - _scan_cache["t"] > 60:
+            hw = detect.read_hardware(comfy.models_dir if comfy else None)
+            _scan_cache.update(t=time.time(), key=key, val=(hw, scanner.scan(comfy, hw)))
+        return _scan_cache["val"]
+
+
 def model_files() -> dict[str, str]:
     """id mô hình -> tên file theo cách ComfyUI gọi (đường dẫn tương đối trong thư mục loại mô hình)."""
     _, comfy = _current()
     if not comfy:
         return {}
-    hw = detect.read_hardware(None)
-    rep = scanner.scan(comfy, hw)
+    _, rep = _cached_scan(comfy)
     bases = [Path(comfy.models_dir)] + [Path(d) for d in comfy.extra_model_dirs]
     out = {}
     for g in rep["groups"]:
@@ -158,8 +174,7 @@ gen = GenQueue(config.DATA_DIR, comfy_url, model_files)
 @app.get("/api/gen/options")
 def api_gen_options():
     _, comfy = _current()
-    hw = detect.read_hardware(comfy.models_dir if comfy else None)
-    rep = scanner.scan(comfy, hw)
+    hw, rep = _cached_scan(comfy)
     gpu = hw.gpus[0]["name"] if hw.gpus else ""
     return {
         "host": "colab" if _on_colab() else "local",
@@ -345,10 +360,13 @@ def api_gen_delete(job_id: str):
 def api_gen_file(job_id: str, name: str):
     if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|pose\.png|f\d{2,3}\.png)", name):
         raise HTTPException(404)
-    f = gen.result_dir(_job(job_id)) / name
+    j = _job(job_id)
+    f = gen.result_dir(j) / name
     if not f.is_file():
         raise HTTPException(404)
-    return FileResponse(f)
+    # kết quả đã xong thì không đổi nữa: cho trình duyệt nhớ, khỏi tải lại qua mạng mỗi lần làm mới
+    cache = "public, max-age=86400" if j.status == "done" else "no-store"
+    return FileResponse(f, headers={"Cache-Control": cache})
 
 
 @app.get("/api/gen/jobs/{job_id}/zip")
