@@ -51,7 +51,11 @@
           <label class="inline"><input type="checkbox" id="use-source"> Dùng ảnh gốc</label></div>
         <p class="sub">Animation bắt đầu từ ảnh này. Công cụ vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose).</p>
         <div class="pose-stage" id="pose-stage"></div>
-        <button id="pose-btn" type="button">Tạo tư thế</button>
+        <div class="pose-acts">
+          <button id="pose-btn" type="button">Tạo tư thế</button>
+          <button id="pose-flip" type="button" hidden title="Nhân vật quay sai hướng: lật ngang ảnh">Lật ngang</button>
+          <button id="pose-undo" type="button" hidden title="Bản vừa vẽ tệ hơn: quay lại bản trước">Dùng bản trước</button>
+        </div>
       </div>
       <button id="go" class="primary wide">Tạo animation</button>
       <p id="go-note" class="sub"></p>

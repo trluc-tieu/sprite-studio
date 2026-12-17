@@ -17,7 +17,7 @@ from . import config
 from .setup import detect, scan as scanner
 from .setup.installer import JobManager
 from .generate import export, workflows
-from .generate.jobs import GenQueue, pose_path, slugify
+from .generate.jobs import GenQueue, edit_pose, pose_path, prev_pose_path, slugify
 
 ROOT = Path(__file__).resolve().parent.parent
 app = FastAPI(title="Sprite Studio")
@@ -280,6 +280,27 @@ def api_pose_image(slug: str, view: str):
     if not f.is_file():
         raise HTTPException(404, "Chưa có ảnh tư thế cho góc nhìn này")
     return FileResponse(f, headers={"Cache-Control": "no-store"})
+
+
+class PoseEditIn(BaseModel):
+    view: str
+    op: str          # flip | undo
+
+
+@app.post("/api/characters/{slug}/pose/edit")
+def api_pose_edit(slug: str, body: PoseEditIn):
+    d = gen.lib.char_dir(slugify(slug))
+    try:
+        edit_pose(d, body.view, body.op)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "has_prev": prev_pose_path(pose_path(d, body.view)).is_file()}
+
+
+@app.get("/api/characters/{slug}/pose/info")
+def api_pose_info(slug: str, view: str):
+    p = pose_path(gen.lib.char_dir(slugify(slug)), view)
+    return {"exists": p.is_file(), "has_prev": prev_pose_path(p).is_file()}
 
 
 def _job(job_id: str):

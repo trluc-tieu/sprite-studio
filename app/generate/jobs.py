@@ -124,6 +124,29 @@ def pose_path(char_dir: Path, view: str) -> Path:
     return char_dir / "poses" / f"{slugify(view)}.v{POSE_VERSION}.png"
 
 
+def prev_pose_path(pose: Path) -> Path:
+    return pose.with_name(pose.stem + "_prev.png")
+
+
+def edit_pose(char_dir: Path, view: str, op: str) -> None:
+    """op='flip': lật ngang (nhân vật quay sai hướng); op='undo': đổi chỗ với bản vẽ trước."""
+    from PIL import Image
+    p = pose_path(char_dir, view)
+    if not p.is_file():
+        raise ValueError("Chưa có ảnh tư thế cho góc nhìn này")
+    if op == "flip":
+        Image.open(p).transpose(Image.FLIP_LEFT_RIGHT).save(p)
+    elif op == "undo":
+        prev = prev_pose_path(p)
+        if not prev.is_file():
+            raise ValueError("Không có bản vẽ trước")
+        cur = p.read_bytes()
+        p.write_bytes(prev.read_bytes())
+        prev.write_bytes(cur)
+    else:
+        raise ValueError("Thao tác không hợp lệ")
+
+
 class GenQueue:
     def __init__(self, data_dir: Path, comfy_url_fn, model_files_fn, poll: float = 2.0):
         self.data_dir = data_dir
@@ -349,18 +372,30 @@ class GenQueue:
                                  seed=seed, prefix=f"sprite_studio/{j.character}/pose_{j.id}",
                                  model_files=self.model_files_fn(), backdrop=post.pick_backdrop(src))
         h = self._wait(j, c, g)
-        ref = next((im for out in h.get("outputs", {}).values() for im in out.get("images", [])), None)
+        imgs = [im for out in h.get("outputs", {}).values() for im in out.get("images", [])]
+        ref = next((im for im in imgs if "_raw" not in im["filename"]), None)
+        raw = next((im for im in imgs if "_raw" in im["filename"]), None)
         if not ref:
             raise ComfyError("Không thấy ảnh tư thế trong kết quả của ComfyUI")
         base = re.sub(r"(_x\d+)?\.png$", "", ref["filename"])
         data = c.view(base + ".png", ref.get("subfolder", ""))
         out = pose_path(self.lib.char_dir(j.character), j.view)
         out.parent.mkdir(parents=True, exist_ok=True)
+        if out.is_file():                    # giữ bản trước để quay lại nếu bản mới tệ hơn
+            prev_pose_path(out).write_bytes(out.read_bytes())
         out.write_bytes(data)
         try:
+            if raw:
+                rp = out.with_name(out.stem + "_raw.png")
+                rp.write_bytes(c.view(re.sub(r"(_x\d+)?\.png$", "", raw["filename"]) + ".png",
+                                      raw.get("subfolder", "")))
+                post.merge_pose(out, rp)
+                rp.unlink()
             post.fill_small_holes(out)
-        except Exception:  # noqa: BLE001 - lấp lỗ hỏng thì vẫn dùng ảnh gốc
+        except Exception:  # noqa: BLE001 - xử lý thêm hỏng thì vẫn dùng ảnh của ComfyUI
             pass
+        if raw:   # bản cắt chưa thu gọn khung (xem build_pose)
+            post.trim_resize(out, long_side=768, margin=8)
         return out
 
     def _run(self, j: GenJob, c: ComfyClient):

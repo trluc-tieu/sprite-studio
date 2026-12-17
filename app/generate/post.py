@@ -156,39 +156,88 @@ def write_gif(path: Path, frames: list[Image.Image], duration: int, scale: int =
                        transparency=255, disposal=2)
 
 
+def _components(mask: np.ndarray):
+    """Các vùng liền nhau (4 hướng) của mask: trả về (ys, xs, chạm viền ảnh?) cho từng vùng."""
+    from collections import deque
+    h, w = mask.shape
+    seen = np.zeros_like(mask, bool)
+    for y0, x0 in zip(*np.nonzero(mask)):
+        if seen[y0, x0]:
+            continue
+        ys, xs, edge, dq = [], [], False, deque([(y0, x0)])
+        seen[y0, x0] = True
+        while dq:
+            y, x = dq.popleft()
+            ys.append(y)
+            xs.append(x)
+            if y in (0, h - 1) or x in (0, w - 1):
+                edge = True
+            for yy, xx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
+                if 0 <= yy < h and 0 <= xx < w and mask[yy, xx] and not seen[yy, xx]:
+                    seen[yy, xx] = True
+                    dq.append((yy, xx))
+        yield np.array(ys), np.array(xs), edge
+
+
+def merge_pose(cut_path: Path, raw_path: Path, tol: float = 0.12) -> int:
+    """Lấy lại phần nhân vật mà mặt nạ BiRefNet bỏ sót (váy trắng, vải mỏng...).
+    Ảnh thô có nền một màu đã chọn khác xa màu nhân vật, nên điểm nào khác hẳn màu nền, liền với nhân vật
+    và không thông ra viền ảnh thì chắc chắn là nhân vật. Trả về số điểm ảnh lấy lại."""
+    cut = np.asarray(Image.open(cut_path).convert("RGBA")).copy()
+    raw = np.asarray(Image.open(raw_path).convert("RGB"))
+    if raw.shape[:2] != cut.shape[:2]:
+        return 0
+    border = np.concatenate([raw[0], raw[-1], raw[:, 0], raw[:, -1]])
+    bg = np.median(border, axis=0)
+    far = np.sqrt(((_oklab(raw) - _oklab(bg)) ** 2).sum(-1)) > tol
+    fg = cut[..., 3] >= 128
+    if not fg.any():
+        return 0
+    near_fg = fg.copy()
+    near_fg[1:] |= fg[:-1]
+    near_fg[:-1] |= fg[1:]
+    near_fg[:, 1:] |= fg[:, :-1]
+    near_fg[:, :-1] |= fg[:, 1:]
+    added = 0
+    for ys, xs, edge in _components(far & ~fg):
+        if edge or not near_fg[ys, xs].any():
+            continue
+        cut[ys, xs, :3] = raw[ys, xs]
+        cut[ys, xs, 3] = 255
+        added += len(ys)
+    if added:
+        Image.fromarray(cut, "RGBA").save(cut_path)
+    return added
+
+
+def trim_resize(path: Path, long_side: int = 768, margin: int = 8) -> None:
+    im = Image.open(path).convert("RGBA")
+    box = im.getchannel("A").point(lambda v: 255 if v >= 8 else 0).getbbox()
+    if not box:
+        return
+    l, t, r, b = box
+    im = im.crop((max(0, l - margin), max(0, t - margin), min(im.width, r + margin), min(im.height, b + margin)))
+    scale = long_side / max(im.size)
+    if scale < 1:
+        im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))), Image.LANCZOS)
+    im.save(path)
+
+
 def fill_small_holes(path: Path, max_frac: float = 0.004) -> int:
     """Lấp các lỗ nhỏ bị khoét trong lòng nhân vật (vd. tròng trắng mắt) của ảnh tĩnh.
     Chỉ lấp vùng trong suốt không thông ra viền ảnh và nhỏ hơn max_frac diện tích nhân vật,
     nên khe hở thật (giữa tay và thân) vẫn giữ. Trả về số điểm ảnh đã lấp."""
-    from collections import deque
-    im = Image.open(path).convert("RGBA")
-    a = np.asarray(im).copy()
+    a = np.asarray(Image.open(path).convert("RGBA")).copy()
     clear = a[..., 3] < 128
-    h, w = clear.shape
     area = int((~clear).sum())
     if area == 0:
         return 0
     limit = max(4, int(area * max_frac))
-    seen = np.zeros_like(clear)
     filled = 0
-    for y0, x0 in zip(*np.nonzero(clear)):
-        if seen[y0, x0]:
-            continue
-        comp, edge, dq = [], False, deque([(y0, x0)])
-        seen[y0, x0] = True
-        while dq:
-            y, x = dq.popleft()
-            comp.append((y, x))
-            if y in (0, h - 1) or x in (0, w - 1):
-                edge = True
-            for yy, xx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
-                if 0 <= yy < h and 0 <= xx < w and clear[yy, xx] and not seen[yy, xx]:
-                    seen[yy, xx] = True
-                    dq.append((yy, xx))
-        if not edge and len(comp) <= limit:
-            ys, xs = zip(*comp)
-            a[list(ys), list(xs), 3] = 255
-            filled += len(comp)
+    for ys, xs, edge in _components(clear):
+        if not edge and len(ys) <= limit:
+            a[ys, xs, 3] = 255
+            filled += len(ys)
     if filled:
         Image.fromarray(a, "RGBA").save(path)
     return filled

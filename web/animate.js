@@ -177,6 +177,7 @@ function renderPose() {
   const v = $("#view").value, stage = $("#pose-stage"), btn = $("#pose-btn");
   const useSrc = $("#use-source").checked || !NEEDS_POSE.includes(v);
   btn.hidden = useSrc;
+  $("#pose-flip").hidden = $("#pose-undo").hidden = true;
   if (useSrc) { stage.innerHTML = `<img src="/api/characters/${esc(current.slug)}/image" alt="">`; return; }
   const busy = poseBusy();
   const lastErr = poseJobs.find((j) => j.view === v && j.status === "error");
@@ -187,7 +188,14 @@ function renderPose() {
   }
   btn.disabled = false;
   const img = new Image();
-  img.onload = () => { stage.innerHTML = ""; stage.appendChild(img); btn.textContent = "Vẽ lại tư thế"; };
+  img.onload = async () => {
+    stage.innerHTML = ""; stage.appendChild(img); btn.textContent = "Vẽ lại tư thế";
+    $("#pose-flip").hidden = false;
+    try {
+      const info = await api(`/api/characters/${encodeURIComponent(current.slug)}/pose/info?view=${encodeURIComponent(v)}`);
+      $("#pose-undo").hidden = !info.has_prev;
+    } catch (_) { /* bỏ qua */ }
+  };
   img.onerror = () => {
     stage.innerHTML = lastErr ? `<span class="error">${esc(lastErr.error)}</span>` : "Chưa có. Bấm Tạo tư thế để xem trước, hoặc cứ tạo animation, công cụ sẽ tự vẽ.";
     btn.textContent = "Tạo tư thế";
@@ -202,6 +210,16 @@ $("#pose-btn").addEventListener("click", async () => {
     refresh();
   } catch (err) { alert(err.message); }
 });
+
+async function editPose(op) {
+  try {
+    await api(`/api/characters/${encodeURIComponent(current.slug)}/pose/edit`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ view: $("#view").value, op }) });
+    poseVer = Date.now(); renderPose();
+  } catch (err) { alert(err.message); }
+}
+$("#pose-flip").addEventListener("click", () => editPose("flip"));
+$("#pose-undo").addEventListener("click", () => editPose("undo"));
 
 $("#groups").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-act]");

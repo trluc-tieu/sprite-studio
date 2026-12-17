@@ -71,3 +71,39 @@ def test_fill_small_holes_keeps_real_gaps(tmp_path):
     assert post.fill_small_holes(p) == 9
     b = np.asarray(Image.open(p))
     assert b[31, 41, 3] == 255 and b[60, 50, 3] == 0
+
+
+def test_merge_pose_restores_missed_skirt_but_not_gaps(tmp_path):
+    green = (0, 177, 64)
+    raw = np.zeros((120, 100, 3), np.uint8)
+    raw[:] = green
+    raw[10:70, 30:70] = (220, 130, 150)      # thân hồng
+    raw[30:60, 45:55] = green                # khe hở thật giữa tay và thân (màu nền)
+    raw[70:110, 25:75] = (245, 245, 248)     # váy trắng
+    cut = np.zeros((120, 100, 4), np.uint8)
+    cut[..., :3] = raw
+    cut[10:70, 30:70, 3] = 255
+    cut[30:60, 45:55, 3] = 0
+    cut[70:85, 25:75, 3] = 255               # BiRefNet chỉ giữ nửa trên váy
+    Image.fromarray(raw).save(tmp_path / "raw.png")
+    Image.fromarray(cut, "RGBA").save(tmp_path / "cut.png")
+    assert post.merge_pose(tmp_path / "cut.png", tmp_path / "raw.png") == 25 * 50
+    out = np.asarray(Image.open(tmp_path / "cut.png"))
+    assert out[100, 50, 3] == 255 and out[45, 50, 3] == 0 and out[5, 5, 3] == 0
+    post.trim_resize(tmp_path / "cut.png", long_side=64, margin=2)
+    assert max(Image.open(tmp_path / "cut.png").size) == 64
+
+
+def test_edit_pose_flip_and_undo(tmp_path):
+    from app.generate.jobs import edit_pose, pose_path, prev_pose_path
+    p = pose_path(tmp_path, "side view")
+    p.parent.mkdir(parents=True)
+    a = np.zeros((4, 4, 4), np.uint8)
+    a[:, 0] = 255
+    Image.fromarray(a, "RGBA").save(p)
+    edit_pose(tmp_path, "side view", "flip")
+    assert np.asarray(Image.open(p))[0, 3, 3] == 255
+    prev_pose_path(p).write_bytes(b"old")
+    cur = p.read_bytes()
+    edit_pose(tmp_path, "side view", "undo")
+    assert p.read_bytes() == b"old" and prev_pose_path(p).read_bytes() == cur

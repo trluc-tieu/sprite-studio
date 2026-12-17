@@ -108,6 +108,9 @@ def pose_prompt(view: str, style: str, backdrop: str = "gray") -> str:
             f"size and {art}. Full body, centered, plain solid {backdrop} background, no ground shadow.")
 
 
+RAW_POSE_NODE = "sprite_studio_raw"
+
+
 def _apply_backdrop(g: dict, backdrop: str) -> None:
     """Màu nền khi tạo (để tách nhân vật): chọn theo nhân vật, khác xa màu trang phục.
     Tắt xoá bóng đổ của bản HD: bước đó xoá nhầm phần vải sáng màu có bóng xám ở gấu váy."""
@@ -186,10 +189,14 @@ def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, 
         if isinstance(n["inputs"].get("text"), str):
             n["inputs"]["text"] = pose_prompt(view, style, backdrop)
     _apply_backdrop(g, backdrop)
-    # ảnh tĩnh: chỉ tách theo mặt nạ BiRefNet, không key màu (key màu khoét mất mắt, vùng váy sáng)
-    for n in _nodes(g, "SK_HDCutout"):
-        if n["inputs"].get("mode") == "mask_and_key" and "foreground_mask" in n["inputs"]:
-            n["inputs"]["mode"] = "mask"
+    # ảnh tĩnh HD: tách theo mặt nạ BiRefNet, không cắt khung/thu nhỏ, và lưu thêm ảnh thô (còn nền).
+    # post.merge_pose ghép lại: phần nào khác hẳn màu nền mà BiRefNet bỏ sót (váy sáng, vải mỏng) được lấy lại.
+    for k, n in list(g.items()):
+        if n["class_type"] == "SK_HDCutout" and "foreground_mask" in n["inputs"]:
+            n["inputs"].update(mode="mask", trim=False, out_long_side=0, decontaminate=False)
+            g[RAW_POSE_NODE] = {"class_type": "SK_SavePixelArt", "inputs": {
+                "images": n["inputs"]["image"], "filename_prefix": prefix + "_raw", "upscale": 1,
+                "as_animation": False, "fps": 8.0, "sheet_columns": 0}}
     for n in _nodes(g, "RandomNoise"):
         n["inputs"]["noise_seed"] = seed
     g[keep]["inputs"]["filename_prefix"] = prefix
