@@ -99,7 +99,7 @@ def _desktop_base_paths() -> list[Path]:
 def candidate_roots() -> list[tuple[Path, str]]:
     home = Path.home()
     cands: list[tuple[Path, str]] = [(p, "ComfyUI Desktop config") for p in _desktop_base_paths()]
-    for p in [home / "ComfyUI", home / "Documents" / "ComfyUI", home / "ComfyUI-Installs",
+    for p in [Path("/content/ComfyUI"), home / "ComfyUI", home / "Documents" / "ComfyUI", home / "ComfyUI-Installs",
               home / "ComfyUI_windows_portable", Path("C:/ComfyUI"), Path("D:/ComfyUI"),
               Path("E:/ComfyUI"), Path("F:/ComfyUI"), Path("F:/AILocal/ComfyUI")]:
         cands.append((p, "vị trí thường gặp"))
@@ -107,6 +107,8 @@ def candidate_roots() -> list[tuple[Path, str]]:
 
 
 def _find_python(root: Path) -> str | None:
+    if os.environ.get("SPRITE_STUDIO_COMFY_PYTHON"):      # vd. Colab: ComfyUI chạy bằng Python hệ thống
+        return os.environ["SPRITE_STUDIO_COMFY_PYTHON"]
     exe = "python.exe" if IS_WIN else "python"
     sub = "Scripts" if IS_WIN else "bin"
     for p in [root / ".venv" / sub / exe, root.parent / ".venv" / sub / exe,
@@ -227,7 +229,7 @@ def _nvidia_gpus() -> list[dict]:
 def read_hardware(models_dir: str | None) -> Hardware:
     gpus = _nvidia_gpus()
     disk = None
-    if models_dir:
+    if models_dir and not os.environ.get("SPRITE_STUDIO_NO_DISK_CHECK"):
         p = Path(models_dir)
         while not p.exists() and p.parent != p:
             p = p.parent

@@ -22,6 +22,21 @@ Cập nhật bản mới từ GitHub: đóng cửa sổ `run.bat`, bấm đúp `
 
 Người khác trong mạng LAN vào bằng `http://<IP máy bạn>:7860`. Các nút cài đặt chỉ bấm được trên chính máy chạy công cụ.
 
+## Chạy trên Google Colab (song song với bản trên máy)
+
+Dùng khi máy yếu, đang tắt, hoặc muốn GPU mạnh hơn. Cần Colab có compute unit trả phí (Pro/Pro+, hoặc Google AI Pro/Ultra)
+và GPU L4 hoặc A100.
+
+1. Mở notebook: https://colab.research.google.com/github/trluc-tieu/sprite-studio/blob/main/notebooks/SpriteStudio_Colab.ipynb
+   (repo private: lần đầu Colab sẽ xin quyền đọc GitHub; hoặc tải file `notebooks/SpriteStudio_Colab.ipynb` rồi File → Upload notebook).
+2. Làm theo phần "Cần chuẩn bị" ở đầu notebook (chọn GPU, thêm secret `GITHUB_TOKEN`).
+3. Runtime → Run all, rồi bấm link ở ô cuối để mở Sprite Studio.
+
+Mô hình, nhân vật và kết quả lưu ở `MyDrive/SpriteStudio` trên Google Drive, nên chỉ tải mô hình một lần.
+Thư viện trên Colab tách riêng với thư viện trên máy; muốn đem kết quả về thì tải zip hoặc xuất Godot như bình thường.
+
+Lệnh dùng trình thiết lập không cần giao diện: `python -m app.cli scan` và `python -m app.cli install --yes`.
+
 ## Trình thiết lập làm gì
 
 1. Tìm ComfyUI: đọc cấu hình đã lưu, cấu hình của ComfyUI Desktop, các thư mục thường gặp. Không thấy thì cho nhập đường dẫn.

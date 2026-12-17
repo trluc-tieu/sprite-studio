@@ -212,3 +212,21 @@ def test_installer_refuses_blocked(tmp_path):
     rep = scanner.scan(comfy, hw(vram=4))
     with pytest.raises(RuntimeError):
         JobManager(tmp_path / "cache").start(rep, comfy)
+
+
+def test_cli_scan_and_env_overrides(tmp_path, monkeypatch, capsys):
+    from app import cli, config
+    root = make_comfy(tmp_path)
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(detect, "read_hardware", lambda d: hw())
+    monkeypatch.setenv("SPRITE_STUDIO_COMFY_PYTHON", "/usr/bin/python3")
+    assert detect.inspect_root(tmp_path).python == "/usr/bin/python3"
+    code = cli.main(["scan", "--comfy-root", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert code == 1 and str(root.resolve()) in out and "Cần tải" in out
+
+
+def test_no_disk_check_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPRITE_STUDIO_NO_DISK_CHECK", "1")
+    assert detect.read_hardware(str(tmp_path)).disk_free_gb is None
