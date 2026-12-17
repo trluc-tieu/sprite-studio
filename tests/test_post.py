@@ -147,3 +147,11 @@ def test_finish_hd_recovers_trims_and_resizes(tmp_path):
     alphas = [np.asarray(Image.open(tmp_path / f))[..., 3] for f in frames]
     counts = [int((a > 128).sum()) for a in alphas]
     assert max(counts) - min(counts) <= 2       # trâm có đủ ở mọi khung
+
+
+def test_real_fps_matches_source_video():
+    from app.generate.workflows import real_fps
+    info = "32 source frames, loop closes at frame 20 (diff 0.0100), picked [0, 2, 5, 7, 10, 12, 15, 17]"
+    assert real_fps(info, "idle", 6) == 6.4          # cách 2,5 khung video 16 fps
+    assert real_fps(info, "run", 12) == 8.0
+    assert real_fps("", "idle", 6) == 6

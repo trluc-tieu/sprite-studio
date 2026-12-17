@@ -67,9 +67,10 @@ MOVING = {"walk", "run", "climb", "slither / crawl", "wing flap / fly", "slime b
 # Viết lại mô tả chuyển động của SpriteKiln cho vài hành động (bản gốc vung tay quá mạnh).
 # Gửi qua hành động "custom" của SK_AnimationPreset; số frame, fps, lặp vẫn theo TIMING/ACTIONS.
 MOTION_OVERRIDE = {
-    "run": ("runs in place, a natural steady jogging run cycle with clear alternating strides; elbows bent, "
-            "arms swing moderately and stay close to the body, not flailing or waving; long clothing and hair "
-            "flow naturally; the character stays in the center of the frame"),
+    "run": ("jogs in place at a light steady pace, a smooth natural run cycle with clear alternating leg strides; "
+            "arms stay close to the body with elbows bent and only swing gently, hands stay below the chest, "
+            "not flailing; upper body stays calm; long clothing and hair flow naturally; "
+            "the character stays in the center of the frame"),
     "walk": ("walks in place, a calm natural walk cycle with clear alternating steps; arms relaxed with small "
              "swings close to the body; the character stays in the center of the frame"),
 }
@@ -120,6 +121,10 @@ def pose_prompt(view: str, style: str, backdrop: str = "gray") -> str:
 
 RAW_POSE_NODE = "sprite_studio_raw"
 RAW_FRAMES_NODE = "sprite_studio_raw_frames"
+INFO_NODE = "sprite_studio_frame_info"
+VIDEO_FPS = 16          # Wan 2.2 tạo video 16 khung/giây
+# hệ số nhịp sau khi khớp video gốc (chạy hơi nhanh hơn trông có lực hơn)
+TEMPO = {"run": 1.25}
 
 
 def _apply_backdrop(g: dict, backdrop: str) -> None:
@@ -215,6 +220,25 @@ def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, 
     return g
 
 
+def real_fps(info: str, action: str, fallback: float) -> float:
+    """fps để animation chạy đúng nhịp video gốc: frame sprite cách nhau `step` khung video 16 fps."""
+    import re
+    import statistics
+    m = re.search(r"picked \[([0-9,\s]+)\]", info or "")
+    if not m:
+        return fallback
+    idx = [int(x) for x in m.group(1).split(",") if x.strip()]
+    steps = [b - a for a, b in zip(idx, idx[1:]) if b > a]
+    if not steps:
+        return fallback
+    step = statistics.mean(steps)
+    loop_end = re.search(r"loop closes at frame (\d+)", info)
+    if loop_end and idx:                 # vòng lặp: frame cuối nối về frame đầu, khoảng = điểm khép / số frame
+        step = (int(loop_end.group(1)) - idx[0]) / len(idx)
+    fps = VIDEO_FPS / step * TEMPO.get(action, 1.0)
+    return round(max(2.0, min(30.0, fps)), 2)
+
+
 def _prune(g: dict) -> None:
     """Bỏ node không dẫn tới node lưu nào (để ComfyUI không chạy thừa)."""
     outputs = {k for k, n in g.items() if n["class_type"] in ("SK_SavePixelArt", "SaveAnimatedWEBP")}
@@ -292,6 +316,10 @@ def build(template: dict, *, image: str, subject: str, action: str, view: str, c
             g[RAW_FRAMES_NODE] = {"class_type": "SK_SavePixelArt", "inputs": {
                 "images": [sel, 0], "filename_prefix": prefix + "_raw", "upscale": 1,
                 "as_animation": False, "fps": 8.0, "sheet_columns": 0}}
+    sel = next((k for k, n in g.items() if n["class_type"] == "SK_FrameSelect"), None)
+    if sel and not any(n["class_type"] == "PreviewAny" for n in g.values()):
+        # thông tin chọn frame (chỉ số frame video đã lấy) để tính fps đúng nhịp video gốc
+        g[INFO_NODE] = {"class_type": "PreviewAny", "inputs": {"source": [sel, 1]}}
     _apply_backdrop(g, backdrop)
     _rename_models(g, model_files)
     for k, n in g.items():

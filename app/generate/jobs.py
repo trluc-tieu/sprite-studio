@@ -437,6 +437,11 @@ class GenQueue:
                 st = post.stabilize_result(d, j.outputs["frames"], j.loop, gif_scale=8)
             if st:
                 j.outputs.update(w=st["w"], h=st["h"])
+            info = " ".join(str(t) for out in h.get("outputs", {}).values() for t in out.get("text", []))
+            fps = workflows.real_fps(info, j.action, j.outputs.get("fps", 10))
+            if fps != j.outputs.get("fps"):
+                post.set_fps(d, j.outputs["frames"], fps, gif_scale=8 if j.style == "pixel" else 1)
+                j.outputs["fps"] = fps
         except Exception as e:  # noqa: BLE001 - xử lý thêm hỏng thì vẫn giữ kết quả gốc
             j.outputs["post_error"] = str(e)
         finally:

@@ -312,3 +312,17 @@ def fill_small_holes(path: Path, max_frac: float = 0.004) -> int:
     if filled:
         Image.fromarray(a, "RGBA").save(path)
     return filled
+
+
+def set_fps(d: Path, frames: list[str], fps: float, gif_scale: int = 1) -> None:
+    """Đặt lại thời lượng mỗi frame trong sheet.json và preview.gif."""
+    dur = int(round(1000 / fps))
+    meta_p = d / "sheet.json"
+    if meta_p.is_file():
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        for fr in meta.get("frames", {}).values():
+            fr["duration"] = dur
+        meta_p.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    imgs = [Image.open(d / f).convert("RGBA") for f in frames]
+    if imgs:
+        write_gif(d / "preview.gif", imgs, dur, gif_scale)
