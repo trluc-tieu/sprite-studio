@@ -10,6 +10,7 @@ let cur = 0;              // animation đang xem (chế độ từng animation)
 let frame = 0, playing = true, acc = 0, last = performance.now();
 let seqOn = new Set(), seqIdx = 0, seqLoop = 0;
 const keys = new Set();
+let cam = 0;          // vị trí camera (chế độ sân thử)
 const player = { x: 0, dir: 1, anim: null, frame: 0, acc: 0, oneShot: false, vy: 0, y: 0, dead: false };
 
 // ---------- nạp dữ liệu ----------
@@ -130,6 +131,7 @@ function currentAnim() {
 
 // ---------- sân thử ----------
 function resetPlayer() {
+  cam = 0;
   Object.assign(player, { x: 0, dir: 1, frame: 0, acc: 0, oneShot: false, y: 0, vy: 0, dead: false });
   player.anim = find("idle") || anims[0] || null;
 }
@@ -166,11 +168,14 @@ function updatePlayer(dt, speed) {
   }
   const busy = player.oneShot && player.anim && !["jump", "dash", "dodge roll", "slide"].includes(player.anim.action);
   if (moving && !busy && !player.dead) {
-    const z = +$("#zoom").value;
-    const v = (player.anim && player.anim.action === "run" ? 150 : 70) * z * speed;
+    // tốc độ theo chiều cao nhân vật: đi ~0,7 thân/giây, chạy ~1,8 thân/giây (để bước chân không bị trượt)
+    const z = +$("#zoom").value * (window.devicePixelRatio || 1);
+    const a0 = player.anim, im = a0 && a0.images[0];
+    const body = im ? (im.naturalHeight - (a0.footPad || 0)) * z : 200;
+    const v = (a0 && a0.action === "run" ? 1.8 : 0.7) * body * speed;
     player.x += player.dir * v * dt;
-    const half = cv.width / 2 - 40;
-    player.x = Math.max(-half, Math.min(half, player.x));
+    const world = cv.width * 6;            // map dài 12 màn hình, camera cuộn theo nhân vật
+    player.x = Math.max(-world, Math.min(world, player.x));
   }
   const a = player.anim;
   if (!a) return;
@@ -200,7 +205,7 @@ function resize() {
 window.addEventListener("resize", resize);
 
 let pattern = null;
-function drawBg() {
+function drawBg(camX = 0) {
   const bg = $("#bg").value, W = cv.width, H = cv.height, ground = H * 0.78;
   if (bg === "checker") {
     if (!pattern) {
@@ -215,12 +220,27 @@ function drawBg() {
     sky.addColorStop(0, "#9fd3f0"); sky.addColorStop(1, "#e3f3fb");
     ctx.fillStyle = sky; ctx.fillRect(0, 0, W, ground);
     ctx.fillStyle = "#6aa864";
-    for (let i = 0; i < 9; i++) {           // rặng cây phía xa
-      const x = (i / 8) * W, r = H * (0.12 + 0.05 * ((i * 37) % 3));
+    const step = W / 8, far = camX * 0.3;  // rặng cây phía xa trôi chậm hơn (thị sai)
+    for (let i = Math.floor(far / step) - 1; i <= Math.floor((far + W) / step) + 1; i++) {
+      const x = i * step - far, r = H * (0.12 + 0.05 * (((i % 3) + 3) % 3));
       ctx.beginPath(); ctx.arc(x, ground, r, Math.PI, 0); ctx.fill();
     }
     ctx.fillStyle = "#7cbf55"; ctx.fillRect(0, ground, W, H * 0.04);
     ctx.fillStyle = "#8b5a3c"; ctx.fillRect(0, ground + H * 0.04, W, H);
+    // mốc trên mặt đất cuộn đúng tốc độ nhân vật: nhìn là biết đang đi nhanh hay chậm
+    const tile = H * 0.25;
+    ctx.fillStyle = "#5f9a43";
+    for (let i = Math.floor(camX / tile) - 1; i <= Math.floor((camX + W) / tile) + 1; i++) {
+      const x = i * tile - camX;
+      ctx.fillRect(x, ground - H * 0.012, H * 0.01, H * 0.012);
+      ctx.fillRect(x + H * 0.02, ground - H * 0.018, H * 0.01, H * 0.018);
+    }
+    ctx.fillStyle = "#74492f";
+    for (let i = Math.floor(camX / (tile * 4)) - 1; i <= Math.floor((camX + W) / (tile * 4)) + 1; i++) {
+      const x = i * tile * 4 - camX;
+      ctx.fillRect(x, ground - H * 0.09, H * 0.015, H * 0.09);                 // cọc mốc
+      ctx.fillRect(x - H * 0.03, ground - H * 0.075, H * 0.075, H * 0.012);
+    }
   } else {
     ctx.fillStyle = { dark: "#1d2027", light: "#fafafa", green: "#00b140" }[bg] || "#222";
     ctx.fillRect(0, 0, W, H);
@@ -247,14 +267,18 @@ function tick(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   const speed = +$("#speed").value;
   if (!cv.width) resize();
-  const ground = drawBg();
   const W = cv.width;
-
   if (mode === "play") {
     if (playing) updatePlayer(dt, speed);
+    cam += (player.x - cam) * Math.min(1, dt * 4);     // camera bám theo nhân vật
+  } else cam = 0;
+  const ground = drawBg(cam);
+
+  if (mode === "play") {
+    const sx = W / 2 + player.x - cam;
     if (player.anim) {
-      if ($("#onion").checked && player.frame > 0) drawSprite(player.anim, player.frame - 1, W / 2 + player.x, ground, player.dir, 0.3);
-      drawSprite(player.anim, player.frame, W / 2 + player.x, ground, player.dir);
+      if ($("#onion").checked && player.frame > 0) drawSprite(player.anim, player.frame - 1, sx, ground, player.dir, 0.3);
+      drawSprite(player.anim, player.frame, sx, ground, player.dir);
       $("#frame-info").textContent = `${player.anim.label} · frame ${player.frame + 1}/${player.anim.images.length}`;
     }
   } else {

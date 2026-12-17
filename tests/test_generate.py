@@ -138,7 +138,8 @@ def test_build_fills_everything(tmp_path):
                         model_files={"umt5": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
                                      "wan_high": "wan/high_Q3.gguf"}, frames=17)
     assert g["2"]["inputs"]["image"] == "sprite_studio/hero.png"
-    assert g["5"]["inputs"]["action"] == "run" and g["5"]["inputs"]["art"].startswith("HD")
+    assert g["5"]["inputs"]["action"] == "custom" and "close to the body" in g["5"]["inputs"]["custom_motion"]
+    assert g["5"]["inputs"]["art"].startswith("HD")
     assert g["6"]["inputs"]["value"] == 17
     assert g["7"]["inputs"]["clip_name"] == "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
     assert g["9"]["inputs"]["unet_name"] == "wan/high_Q3.gguf"

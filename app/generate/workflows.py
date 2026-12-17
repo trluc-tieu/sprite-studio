@@ -64,6 +64,16 @@ TIMING = {
 # hành động có chu kỳ chuyển động lớn: bỏ vài khung đầu của video (lúc mô hình còn "khởi động")
 MOVING = {"walk", "run", "climb", "slither / crawl", "wing flap / fly", "slime bounce"}
 
+# Viết lại mô tả chuyển động của SpriteKiln cho vài hành động (bản gốc vung tay quá mạnh).
+# Gửi qua hành động "custom" của SK_AnimationPreset; số frame, fps, lặp vẫn theo TIMING/ACTIONS.
+MOTION_OVERRIDE = {
+    "run": ("runs in place, a natural steady jogging run cycle with clear alternating strides; elbows bent, "
+            "arms swing moderately and stay close to the body, not flailing or waving; long clothing and hair "
+            "flow naturally; the character stays in the center of the frame"),
+    "walk": ("walks in place, a calm natural walk cycle with clear alternating steps; arms relaxed with small "
+             "swings close to the body; the character stays in the center of the frame"),
+}
+
 # độ mượt: nhân số frame sprite và fps (giữ nguyên thời lượng)
 SMOOTHNESS = {"normal": 1, "smooth": 2, "very_smooth": 3}
 HD_SIZES = (384, 512, 768)
@@ -231,10 +241,21 @@ def build(template: dict, *, image: str, subject: str, action: str, view: str, c
     g = copy.deepcopy(template)
     for n in _nodes(g, "LoadImage"):
         n["inputs"]["image"] = image
+    preset_action, motion = action, custom_motion or ""
+    if action in MOTION_OVERRIDE:
+        preset_action = "custom"
+        motion = MOTION_OVERRIDE[action] + (f"; {motion}" if motion else "")
     for n in _nodes(g, "SK_AnimationPreset"):
-        n["inputs"].update(subject=subject or "the character", action=action, view=view,
-                           custom_motion=custom_motion or "",
+        n["inputs"].update(subject=subject or "the character", action=preset_action, view=view,
+                           custom_motion=motion,
                            art="pixel art" if style == "pixel" else "HD 2D (painted / cartoon)")
+    if preset_action != action:      # số frame, fps, lặp không lấy theo "custom" mà theo hành động thật
+        count, fps = TIMING.get(action, (8, 10))
+        for n in _nodes(g, "SK_FrameSelect"):
+            n["inputs"]["count"] = count
+            n["inputs"]["loop"] = ACTIONS[action][1]
+        for n in _nodes(g, "SK_SavePixelArt"):
+            n["inputs"]["fps"] = float(fps)
     for n in _nodes(g, "PrimitiveInt"):
         if n["inputs"].get("value") == 33:          # số frame video
             n["inputs"]["value"] = frames
