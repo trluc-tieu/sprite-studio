@@ -177,7 +177,7 @@ def test_item_held_and_delete(tmp_path):
                      model_files={}, item_image="sword.png", item_desc="a wooden sword")
     loads = [n["inputs"]["image"] for n in g.values() if n["class_type"] == "LoadImage"]
     assert loads == ["a.png", "sword.png"]
-    assert "holding a wooden sword" in next(n["inputs"]["text"] for n in g.values() if n["class_type"] == "CLIPTextEncode"
+    assert "holds a wooden sword" in next(n["inputs"]["text"] for n in g.values() if n["class_type"] == "CLIPTextEncode"
                                             and isinstance(n["inputs"].get("text"), str))
     g = w.build(w.load_template("hd", True), image="x", subject="a girl", action="idle", view="side view",
                 custom_motion="", style="hd", seed=1, prefix="sprite_studio/a/i", model_files={}, held="a wooden sword")
