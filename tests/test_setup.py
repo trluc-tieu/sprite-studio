@@ -230,3 +230,9 @@ def test_cli_scan_and_env_overrides(tmp_path, monkeypatch, capsys):
 def test_no_disk_check_env(monkeypatch, tmp_path):
     monkeypatch.setenv("SPRITE_STUDIO_NO_DISK_CHECK", "1")
     assert detect.read_hardware(str(tmp_path)).disk_free_gb is None
+
+
+def test_protected_requirements_exact_names():
+    from app.setup.installer import _is_protected
+    assert _is_protected("torch") and _is_protected("torchvision>=0.20") and _is_protected("torchaudio ; sys_platform")
+    assert not _is_protected("torchsde") and not _is_protected("torchdiffeq>=0.2") and not _is_protected("numpy")

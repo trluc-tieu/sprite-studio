@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -106,6 +107,12 @@ def _torch_constraints(python: str, job: Job) -> Path | None:
     return f
 
 
+def _is_protected(line: str) -> bool:
+    """Dòng requirements cài đúng một gói torch được giữ nguyên (không bắt nhầm torchsde, torchdiffeq...)."""
+    name = re.split(r"[\s<>=!~;\[@]", line.strip(), maxsplit=1)[0].lower()
+    return name in PROTECTED
+
+
 def _pip_requirements(node_dir: Path, comfy: ComfyInstall, job: Job) -> None:
     req = node_dir / "requirements.txt"
     if not req.is_file():
@@ -113,8 +120,7 @@ def _pip_requirements(node_dir: Path, comfy: ComfyInstall, job: Job) -> None:
     if not comfy.python:
         raise RuntimeError("Không tìm thấy Python của ComfyUI để cài requirements")
     # bỏ các dòng torch trong requirements của node
-    lines = [l for l in req.read_text(encoding="utf-8").splitlines()
-             if not l.strip().lower().startswith(PROTECTED)]
+    lines = [l for l in req.read_text(encoding="utf-8").splitlines() if not _is_protected(l)]
     filtered = Path(tempfile.gettempdir()) / f"sprite_studio_req_{node_dir.name}.txt"
     filtered.write_text("\n".join(lines), encoding="utf-8")
     cmd = [comfy.python, "-m", "pip", "install", "-r", str(filtered)]
