@@ -53,8 +53,21 @@ class ComfyClient:
                 return i + 1
         return None
 
-    def interrupt(self) -> None:
-        self.http.post(f"{self.url}/interrupt")
+    def queue_items(self) -> list[tuple[str, bool, dict]]:
+        """Các lượt trong hàng đợi ComfyUI: (prompt_id, đang chạy?, workflow)."""
+        r = self.http.get(f"{self.url}/queue")
+        r.raise_for_status()
+        q = r.json()
+        out = []
+        for key, running in (("queue_running", True), ("queue_pending", False)):
+            for item in q.get(key, []):
+                if len(item) > 2:
+                    out.append((item[1], running, item[2] if isinstance(item[2], dict) else {}))
+        return out
+
+    def interrupt(self, prompt_id: str | None = None) -> None:
+        """Dừng lượt đang chạy. Có prompt_id thì ComfyUI bản mới chỉ dừng đúng lượt đó."""
+        self.http.post(f"{self.url}/interrupt", json={"prompt_id": prompt_id} if prompt_id else {})
 
     def delete_from_queue(self, prompt_id: str) -> None:
         self.http.post(f"{self.url}/queue", json={"delete": [prompt_id]})

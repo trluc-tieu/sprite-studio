@@ -22,6 +22,24 @@ class Cancelled(Exception):
     pass
 
 
+def _is_ours(prompt: dict) -> bool:
+    """Lượt do Sprite Studio gửi: node lưu có filename_prefix bắt đầu bằng sprite_studio/."""
+    for n in prompt.values():
+        pre = n.get("inputs", {}).get("filename_prefix") if isinstance(n, dict) else None
+        if isinstance(pre, str) and pre.startswith("sprite_studio/"):
+            return True
+    return False
+
+
+def _drop_prompt(c: ComfyClient, prompt_id: str, running: bool | None = None) -> None:
+    """Gỡ một lượt khỏi hàng đợi ComfyUI; nếu nó đang chạy thì dừng luôn."""
+    if running is None:
+        running = c.queue_position(prompt_id) == 0
+    c.delete_from_queue(prompt_id)
+    if running:
+        c.interrupt(prompt_id)
+
+
 def slugify(text: str) -> str:
     t = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D"))
     t = "".join(c for c in t if not unicodedata.combining(c))
@@ -192,17 +210,34 @@ class GenQueue:
             j = self.jobs.get(job_id)
             if not j or j.status not in ACTIVE:
                 return
-            prev, j.status, j.finished = j.status, "cancelled", time.time()
+            j.status, j.finished = "cancelled", time.time()
         url = self.comfy_url_fn()
         if url and j.prompt_id:
-            c = ComfyClient(url)
             try:
-                c.delete_from_queue(j.prompt_id)
-                if prev == "running":
-                    c.interrupt()
+                _drop_prompt(ComfyClient(url), j.prompt_id)
             except Exception:
                 pass
         self._save()
+
+    def _set_status(self, j: GenJob, status: str) -> None:
+        """Đổi trạng thái, trừ khi người dùng đã huỷ (không để luồng chạy ghi đè 'cancelled')."""
+        with self.lock:
+            if j.status == "cancelled":
+                raise Cancelled()
+            j.status = status
+
+    def clean_comfy_queue(self, c: ComfyClient) -> int:
+        """Gỡ khỏi hàng đợi ComfyUI các lượt do Sprite Studio gửi mà không còn job nào chờ
+        (job đã huỷ/xoá, hoặc còn sót lại khi Sprite Studio khởi động lại). Trả về số lượt đã gỡ."""
+        with self.lock:
+            live = {j.prompt_id for j in self.jobs.values() if j.status in ACTIVE and j.prompt_id}
+        n = 0
+        for pid, running, prompt in c.queue_items():
+            if pid in live or not _is_ours(prompt):
+                continue
+            _drop_prompt(c, pid, running)
+            n += 1
+        return n
 
     def set_chosen(self, job_id: str, chosen: bool):
         with self.lock:
@@ -273,9 +308,14 @@ class GenQueue:
 
     def _wait(self, j: GenJob, c: ComfyClient, prompt: dict) -> dict:
         """Gửi workflow lên ComfyUI và chờ xong; trả về mục history."""
-        j.prompt_id = c.queue(prompt)
-        j.status = "waiting"
+        pid = c.queue(prompt)
+        j.prompt_id = pid
+        if j.status == "cancelled":          # huỷ đúng lúc đang gửi: gỡ ngay lượt vừa gửi
+            _drop_prompt(c, pid)
+            raise Cancelled()
+        self._set_status(j, "waiting")
         self._save()
+        cleaned = False
         while True:
             if j.status == "cancelled":
                 raise Cancelled()
@@ -289,9 +329,16 @@ class GenQueue:
                 if st.get("completed", True):
                     return h
             pos = c.queue_position(j.prompt_id)
+            if pos and pos > 0 and not cleaned:   # đang đứng sau ai? gỡ lượt cũ bị bỏ rơi một lần
+                cleaned = True
+                try:
+                    if self.clean_comfy_queue(c):
+                        pos = c.queue_position(j.prompt_id)
+                except Exception:
+                    pass
             j.position = pos
             if pos == 0:
-                j.status = "running"
+                self._set_status(j, "running")
             time.sleep(self.poll)
 
     def _make_pose(self, j: GenJob, c: ComfyClient, seed: int) -> Path:
@@ -313,8 +360,9 @@ class GenQueue:
         return out
 
     def _run(self, j: GenJob, c: ComfyClient):
-        j.status, j.started = "submitting", time.time()
+        j.started = time.time()
         try:
+            self._set_status(j, "submitting")
             if j.kind == "pose":
                 p = self._make_pose(j, c, j.seed)
                 d = self.result_dir(j)
@@ -327,9 +375,8 @@ class GenQueue:
             if j.use_pose:
                 start = pose_path(self.lib.char_dir(j.character), j.view)
                 if not start.is_file():          # chưa có ảnh tư thế cho góc nhìn này: tạo trước
-                    j.status = "submitting"
                     start = self._make_pose(j, c, j.seed)
-                    j.status = "submitting"
+                    self._set_status(j, "submitting")
             image = c.upload_image(start.read_bytes(), f"{j.character}_{slugify(j.view)}.png")
             tpl = workflows.load_template(j.style, j.loop)
             prefix = f"sprite_studio/{j.character}/{slugify(j.action)}_{j.id}"
@@ -338,9 +385,9 @@ class GenQueue:
                                 model_files=self.model_files_fn(), frames=j.frames, smooth=j.smooth,
                                 hd_size=j.hd_size, backdrop=post.pick_backdrop(start))
             h = self._wait(j, c, g)
+            self._set_status(j, "saving")
         except Cancelled:
             return
-        j.status = "saving"
         j.outputs = self._collect(j, c, h)
         try:
             st = post.stabilize_result(self.result_dir(j), j.outputs["frames"], j.loop,

@@ -287,3 +287,47 @@ def test_viewer_api(tmp_path, comfy):
         assert c.get("/viewer").status_code == 200
     finally:
         main.gen = old
+
+
+class StubComfy:
+    def __init__(self, items):
+        self.items = items          # [(pid, running, prompt)]
+        self.deleted, self.interrupted = [], []
+
+    def queue_items(self):
+        return self.items
+
+    def queue_position(self, pid):
+        return 0 if any(p == pid and r for p, r, _ in self.items) else 1
+
+    def delete_from_queue(self, pid):
+        self.deleted.append(pid)
+
+    def interrupt(self, pid=None):
+        self.interrupted.append(pid)
+
+
+def test_clean_queue_drops_only_orphaned_prompts(tmp_path):
+    q = GenQueue(tmp_path, lambda: None, lambda: {}, poll=0.01)
+    ours = {"9": {"class_type": "SK_SavePixelArt", "inputs": {"filename_prefix": "sprite_studio/a/idle_x"}}}
+    other = {"9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "ComfyUI"}}}
+    from app.generate.jobs import GenJob
+    live = GenJob(id="j1", character="a", action="idle", view="side view", style="hd", seed=1, subject="", status="waiting",
+                  prompt_id="live")
+    q.jobs[live.id] = live
+    c = StubComfy([("old_run", True, ours), ("old_pend", False, ours), ("user", False, other), ("live", False, ours)])
+    assert q.clean_comfy_queue(c) == 2
+    assert c.deleted == ["old_run", "old_pend"]
+    assert c.interrupted == ["old_run"]
+
+
+def test_cancel_running_job_interrupts_comfy(tmp_path, monkeypatch):
+    from app.generate import jobs as jobs_mod
+    c = StubComfy([("pid1", True, {})])
+    monkeypatch.setattr(jobs_mod, "ComfyClient", lambda url: c)
+    q = GenQueue(tmp_path, lambda: "http://x", lambda: {}, poll=0.01)
+    j = jobs_mod.GenJob(id="j1", character="a", action="pose", view="side view", style="hd", seed=1, subject="",
+                        status="submitting", prompt_id="pid1")   # trạng thái cũ chưa kịp thành "running"
+    q.jobs[j.id] = j
+    q.cancel("j1")
+    assert j.status == "cancelled" and c.deleted == ["pid1"] and c.interrupted == ["pid1"]
