@@ -16,6 +16,16 @@ if /i not "%~1"=="--tmp" (
 set "DIR=%~2"
 cd /d "%DIR%"
 
+rem Sprite Studio dang chay thi cap nhat xong van chay code cu: nhac dong run.bat truoc
+:checkport
+netstat -ano | findstr /r /c:":7860 .*LISTENING" >nul 2>nul
+if not errorlevel 1 (
+  echo [Sprite Studio] Sprite Studio dang chay ^(cong 7860^).
+  echo Hay DONG cua so den cua run.bat truoc, roi bam phim bat ky de tiep tuc.
+  pause >nul
+  goto checkport
+)
+
 where git >nul 2>nul
 if errorlevel 1 (
   echo [Sprite Studio] May chua co Git. Dang thu cai bang winget...
@@ -59,7 +69,7 @@ git log -1 --format="Ban hien tai: %%h %%s"
 :deps
 if exist ".venv\Scripts\python.exe" ".venv\Scripts\python.exe" -m pip install -q -r requirements.txt
 echo.
-echo Xong. Bam dup run.bat de mo Sprite Studio (lan dau se tu cai Python packages).
+echo Xong. Bam dup run.bat de mo Sprite Studio, roi bam Ctrl+F5 tren trang web.
 pause
 exit /b 0
 
