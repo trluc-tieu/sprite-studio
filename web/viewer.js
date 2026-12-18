@@ -1,42 +1,249 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const slug = new URLSearchParams(location.search).get("c") || localStorage.getItem("ss_char");
+const params = new URLSearchParams(location.search);
+const slug = params.get("c") || localStorage.getItem("ss_char");
+let selectedHeld = params.get("held") || "__all";
 const cv = $("#cv"), ctx = cv.getContext("2d");
 
-let data = null;          // {character, anims}
-let anims = [];           // + images[]
+let data = null;          // {character, anims, held_sets, is_local, library_dir}
+let anims = [];           // + images[], frameUrls[]
 let mode = "single";
 let cur = 0;              // animation đang xem (chế độ từng animation)
 let frame = 0, playing = true, acc = 0, last = performance.now();
 let seqOn = new Set(), seqIdx = 0, seqLoop = 0;
+let bgTouched = false;
+let dragIdx = null;
 const keys = new Set();
 let cam = 0;          // vị trí camera (chế độ sân thử)
 const player = { x: 0, dir: 1, anim: null, frame: 0, acc: 0, oneShot: false, vy: 0, y: 0, dead: false };
 
+// Trạng thái chỉnh sửa nhanh cho animation hiện tại (chế độ single)
+let editDropped = new Set();   // các tên frame tạm đánh dấu bỏ
+let editFps = 10;
+
+const isItemChar = () => data?.character?.kind === "item";
+const seqOrderKey = () => `ss_seq_order_${slug}_${selectedHeld}`;
+
+function applySavedOrder(list) {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(seqOrderKey()) || "[]"); } catch (_) { saved = []; }
+  const defaultOrder = ["idle", "walk", "run", "jump", "sword slash", "attack combo (3 hits)", "attack (thrust / stab)",
+    "attack (ranged)", "kick", "cast spell", "hurt", "death"];
+  if (Array.isArray(saved) && saved.length) {
+    return list.sort((a, b) => {
+      const ia = saved.indexOf(a.action), ib = saved.indexOf(b.action);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+      return (defaultOrder.indexOf(a.action) + 1 || 99) - (defaultOrder.indexOf(b.action) + 1 || 99);
+    });
+  }
+  return list.sort((a, b) => (defaultOrder.indexOf(a.action) + 1 || 99) - (defaultOrder.indexOf(b.action) + 1 || 99));
+}
+
+function saveSeqOrder() {
+  try { localStorage.setItem(seqOrderKey(), JSON.stringify(anims.map((a) => a.action))); } catch (_) { /* bỏ qua */ }
+}
+
 // ---------- nạp dữ liệu ----------
-async function load() {
-  if (!slug) { $("#empty").hidden = false; $("#empty").textContent = "Chưa chọn nhân vật."; return; }
+async function load(keepAction = null) {
+  if (!slug) { $("#empty").hidden = false; $("#empty").textContent = "Chưa chọn nhân vật hoặc vật phẩm."; return; }
   $("#back").href = `/animate?c=${encodeURIComponent(slug)}`;
-  const r = await fetch(`/api/characters/${encodeURIComponent(slug)}/anims`);
+  const heldParam = selectedHeld && selectedHeld !== "__all" ? `?held=${encodeURIComponent(selectedHeld)}` : "";
+  const r = await fetch(`/api/characters/${encodeURIComponent(slug)}/anims${heldParam}`);
   if (!r.ok) { $("#empty").hidden = false; return; }
   data = await r.json();
-  $("#title").textContent = data.character.name;
-  const order = ["idle", "walk", "run", "jump", "sword slash", "attack combo (3 hits)", "attack (thrust / stab)",
-    "attack (ranged)", "kick", "cast spell", "hurt", "death"];
-  anims = data.anims.sort((a, b) => (order.indexOf(a.action) + 1 || 99) - (order.indexOf(b.action) + 1 || 99));
+  const item = isItemChar();
+  $("#title").textContent = `${data.character.name}${item ? " (Vật phẩm)" : ""}`;
+  $("#tab-play").hidden = item;
+  $("#guide-wrap").hidden = item;
+  if (item && !bgTouched) $("#bg").value = "checker";
+  if (item && mode === "play") mode = "single";
+
+  // thanh chọn trang bị cầm tay nếu nhân vật có từ 2 bộ trở lên (hoặc đang cầm vật phẩm)
+  const sets = data.held_sets || [];
+  if (!item && (sets.length > 1 || (sets.length === 1 && sets[0].slug))) {
+    const sw = $("#held-switch");
+    sw.innerHTML = `<option value="__all">Tất cả (ưu tiên bản mới/đã chọn)</option>` +
+      sets.map((s) => `<option value="${esc(s.slug || "__none")}">${esc(s.slug ? "Cầm: " + s.name : "Không cầm gì")}</option>`).join("");
+    if ([...sw.options].some((o) => o.value === selectedHeld)) sw.value = selectedHeld;
+    $("#held-switch-wrap").hidden = false;
+  } else {
+    $("#held-switch-wrap").hidden = true;
+  }
+
+  // hiển thị nơi lưu kết quả
+  if (data.library_dir) {
+    const vs = $("#viewer-store");
+    vs.hidden = false;
+    vs.innerHTML = `<div>📁 <b>Nơi lưu animation:</b><br><code>${esc(data.library_dir)}</code></div>
+      <button type="button" id="copy-store">Chép đường dẫn</button>`;
+    $("#copy-store").onclick = async (e) => {
+      try {
+        await navigator.clipboard.writeText(data.library_dir);
+        e.target.textContent = "Đã chép ✓";
+        setTimeout(() => { e.target.textContent = "Chép đường dẫn"; }, 1500);
+      } catch (_) {
+        prompt("Đường dẫn thư mục kết quả:", data.library_dir);
+      }
+    };
+  }
+
+  anims = applySavedOrder(data.anims);
+  $("#empty").textContent = `${item ? "Vật phẩm" : "Nhân vật"} này chưa có animation nào xong.`;
   $("#empty").hidden = anims.length > 0;
+  const bust = Date.now();
   await Promise.all(anims.map((a) => Promise.all(a.frames.map((f) => new Promise((res) => {
     const im = new Image();
-    im.onload = im.onerror = () => res(im);
-    im.src = `/api/gen/jobs/${a.job}/file/${f}`;
-  }))).then((ims) => { a.images = ims.filter((im) => im.naturalWidth); })));
+    const url = `/api/gen/jobs/${a.job}/file/${f}?t=${bust}`;
+    im.onload = im.onerror = () => res({ im, f, url });
+    im.src = url;
+  }))).then((items) => {
+    const ok = items.filter((x) => x.im.naturalWidth);
+    a.images = ok.map((x) => x.im);
+    a.frames = ok.map((x) => x.f);
+    a.frameUrls = ok.map((x) => x.url);
+  })));
   anims = anims.filter((a) => a.images.length);
-  anims.forEach((a) => seqOn.add(a.action));
-  anims.forEach((a) => { a.footPad = bottomPad(a.images); });
-  fitZoom();
+  seqOn = new Set(anims.map((a) => a.action));
+  anims.forEach((a) => { a.footPad = item ? 0 : bottomPad(a.images); });
+  if (keepAction) {
+    const foundIdx = anims.findIndex((a) => a.action === keepAction);
+    cur = foundIdx >= 0 ? foundIdx : Math.min(cur, Math.max(0, anims.length - 1));
+  } else {
+    cur = Math.min(cur, Math.max(0, anims.length - 1));
+  }
+  frame = 0;
+  if (!userZoom && anims.length) fitZoom();
+  syncEditorFromCurrent();
   renderList();
   resetPlayer();
 }
+
+$("#held-switch").addEventListener("change", (e) => {
+  selectedHeld = e.target.value;
+  load();
+});
+$("#bg").addEventListener("change", () => { bgTouched = true; });
+
+// ---------- chỉnh sửa nhanh frame & FPS ----------
+function syncEditorFromCurrent() {
+  const a = anims[cur];
+  const show = mode === "single" && !!a && data?.is_local !== false;
+  $("#edit-bar").hidden = !show;
+  if (!show) return;
+  editDropped = new Set();
+  editFps = Number(a.fps) || 10;
+  $("#edit-fps").value = editFps;
+  $("#edit-reset").hidden = !a.has_backup;
+  renderFrameStrip();
+  updateEditButtons();
+}
+
+function activeFrameIndices(a) {
+  if (!a) return [];
+  if (mode !== "single" || a !== anims[cur] || !editDropped.size) {
+    return a.images.map((_, i) => i);
+  }
+  const kept = a.frames.map((f, i) => (editDropped.has(f) ? -1 : i)).filter((i) => i >= 0);
+  return kept.length ? kept : [0];
+}
+
+function renderFrameStrip() {
+  const a = anims[cur];
+  if (!a) return;
+  $("#frame-strip").innerHTML = a.frames.map((f, i) => {
+    const dropped = editDropped.has(f);
+    return `<div class="fthumb ${dropped ? "drop" : ""}" data-idx="${i}" data-fname="${esc(f)}" title="Bấm để ${dropped ? "giữ lại" : "bỏ"} frame ${i + 1}">
+      <img src="${a.frameUrls[i]}" alt="">
+      <span>#${i + 1}</span>
+    </div>`;
+  }).join("");
+  highlightThumb();
+}
+
+function highlightThumb() {
+  const a = anims[cur];
+  if (!a || $("#edit-bar").hidden) return;
+  const active = activeFrameIndices(a);
+  const realIdx = active[frame % active.length];
+  document.querySelectorAll("#frame-strip .fthumb").forEach((el) => {
+    el.classList.toggle("cur", +el.dataset.idx === realIdx);
+  });
+}
+
+function updateEditButtons() {
+  const a = anims[cur];
+  if (!a) return;
+  const dirty = editDropped.size > 0 || Math.abs(editFps - Number(a.fps)) > 0.01;
+  $("#edit-save").disabled = !dirty;
+  const keptCount = a.frames.length - editDropped.size;
+  $("#edit-hint").textContent = dirty
+    ? `Đang xem thử: giữ ${keptCount}/${a.frames.length} frame · ${editFps} fps (bấm Lưu thay đổi để ghi vào tệp).`
+    : "Bấm vào frame để bỏ/giữ (xem thử ngay trên khung chiếu).";
+}
+
+$("#frame-strip").addEventListener("click", (e) => {
+  const th = e.target.closest(".fthumb");
+  if (!th) return;
+  const a = anims[cur];
+  if (!a) return;
+  const fn = th.dataset.fname;
+  if (editDropped.has(fn)) {
+    editDropped.delete(fn);
+  } else {
+    if (a.frames.length - editDropped.size <= 1) return alert("Animation phải giữ lại ít nhất 1 frame.");
+    editDropped.add(fn);
+  }
+  frame = 0;
+  renderFrameStrip();
+  updateEditButtons();
+});
+
+function setEditFps(val) {
+  const v = Math.max(1, Math.min(60, Math.round(Number(val) * 2) / 2));
+  if (!Number.isFinite(v)) return;
+  editFps = v;
+  $("#edit-fps").value = v;
+  updateEditButtons();
+}
+
+$("#edit-fps").addEventListener("input", (e) => setEditFps(e.target.value));
+$("#fps-dec").addEventListener("click", () => setEditFps(editFps - 1));
+$("#fps-inc").addEventListener("click", () => setEditFps(editFps + 1));
+
+$("#edit-save").addEventListener("click", async () => {
+  const a = anims[cur];
+  if (!a) return;
+  const keep_frames = a.frames.filter((f) => !editDropped.has(f));
+  $("#edit-save").disabled = true;
+  try {
+    const r = await fetch(`/api/gen/jobs/${encodeURIComponent(a.job)}/edit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fps: editFps, keep_frames }),
+    });
+    const res = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(res.detail || r.statusText);
+    await load(a.action);
+  } catch (err) {
+    alert(err.message);
+    updateEditButtons();
+  }
+});
+
+$("#edit-reset").addEventListener("click", async () => {
+  const a = anims[cur];
+  if (!a || !confirm(`Khôi phục lại toàn bộ frame và FPS ban đầu của "${a.label}"?`)) return;
+  try {
+    const r = await fetch(`/api/gen/jobs/${encodeURIComponent(a.job)}/edit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reset: true }),
+    });
+    const res = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(res.detail || r.statusText);
+    await load(a.action);
+  } catch (err) { alert(err.message); }
+});
 
 // số hàng trong suốt dưới chân (lấy frame có chân thấp nhất), để chân chạm đúng mặt đất
 function bottomPad(images) {
@@ -58,11 +265,13 @@ function bottomPad(images) {
   return Number.isFinite(pad) ? Math.max(0, pad) : 0;
 }
 
-// phóng to vừa khung: nhân vật cao nhất chiếm khoảng 85% phần trời
+// phóng to vừa khung: nhân vật cao nhất chiếm khoảng 85% phần trời (vật phẩm chiếm ~65% khung hình)
 function fitZoom() {
+  if (!anims.length) return;
   const maxH = Math.max(1, ...anims.flatMap((a) => a.images.map((im) => im.naturalHeight - (a.footPad || 0))));
-  const avail = (cv.height / (window.devicePixelRatio || 1)) * 0.78 * 0.85;
-  const want = data.character.style === "hd" ? 1 : 2;
+  const frac = isItemChar() ? 0.65 : 0.78 * 0.85;
+  const avail = (cv.height / (window.devicePixelRatio || 1)) * frac;
+  const want = data.character.style === "hd" ? 1 : (isItemChar() ? 4 : 2);
   const z = Math.max(0.2, Math.min(want, Math.floor((avail / maxH) * 20) / 20));
   $("#zoom").value = z;
 }
@@ -72,11 +281,32 @@ window.addEventListener("resize", () => setTimeout(() => { if (!userZoom && anim
 
 function find(...names) { return anims.find((a) => names.includes(a.action)); }
 
+function moveAnim(from, to) {
+  if (from === to || from < 0 || to < 0 || from >= anims.length || to >= anims.length) return;
+  const [moved] = anims.splice(from, 1);
+  anims.splice(to, 0, moved);
+  saveSeqOrder();
+  seqIdx = 0; seqLoop = 0; frame = 0;
+  renderList();
+}
+
 function renderList() {
+  const isSeq = mode === "sequence";
   $("#anim-list").innerHTML = anims.map((a, i) => {
-    const cls = mode === "single" ? (i === cur ? "on" : "") : mode === "sequence" ? (seqOn.has(a.action) ? "" : "off") : "";
-    return `<li data-i="${i}" class="${cls}"><span>${a.chosen ? "★ " : ""}${esc(a.label)}</span>
-      <span class="sub">${a.images.length}f · ${a.fps}fps${a.loop ? " · lặp" : ""}</span></li>`;
+    const cls = mode === "single" ? (i === cur ? "on" : "") : isSeq ? (seqOn.has(a.action) ? "" : "off") : "";
+    const heldTag = a.held && selectedHeld === "__all" ? ` · ${a.held}` : "";
+    const handle = isSeq ? `<span class="drag-handle" title="Kéo thả để đổi thứ tự">⋮⋮</span>` : "";
+    const mvBtns = isSeq
+      ? `<span class="seq-mv"><button type="button" data-mv="-1" data-i="${i}" ${i === 0 ? "disabled" : ""} title="Đưa lên">↑</button><button type="button" data-mv="1" data-i="${i}" ${i === anims.length - 1 ? "disabled" : ""} title="Đưa xuống">↓</button></span>`
+      : "";
+    return `<li data-i="${i}" class="${cls}" ${isSeq ? 'draggable="true"' : ""}>
+      ${handle}
+      <div class="item-main">
+        <span>${a.chosen ? "★ " : ""}${esc(a.label)}${esc(heldTag)}${a.edited ? " ✎" : ""}</span>
+        <span class="sub">${a.images.length}f · ${a.fps}fps${a.loop ? " · lặp" : ""}</span>
+      </div>
+      ${mvBtns}
+    </li>`;
   }).join("");
   const keymap = [["Đứng", find("idle")], ["Đi", find("walk")], ["Chạy", find("run")], ["Nhảy", find("jump")],
     ["Tấn công", attackAnim()], ["Phép", find("cast spell")], ["Bị đánh", find("hurt")], ["Gục", find("death")]]
@@ -89,15 +319,56 @@ function attackAnim() {
 }
 
 $("#anim-list").addEventListener("click", (e) => {
+  const mv = e.target.closest("button[data-mv]");
+  if (mv) {
+    e.stopPropagation();
+    const i = +mv.dataset.i;
+    moveAnim(i, i + (+mv.dataset.mv));
+    return;
+  }
   const li = e.target.closest("li");
   if (!li) return;
   const i = +li.dataset.i;
-  if (mode === "single") { cur = i; frame = 0; }
+  if (mode === "single") { cur = i; frame = 0; syncEditorFromCurrent(); }
   else if (mode === "sequence") {
     const a = anims[i].action;
     seqOn.has(a) ? seqOn.delete(a) : seqOn.add(a);
   } else if (mode === "play") { setPlayerAnim(anims[i], !anims[i].loop); }
   renderList();
+});
+
+// Kéo thả sắp xếp thứ tự trong chế độ Chuỗi
+$("#anim-list").addEventListener("dragstart", (e) => {
+  const li = e.target.closest("li[draggable='true']");
+  if (!li) return;
+  dragIdx = +li.dataset.i;
+  li.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move";
+});
+$("#anim-list").addEventListener("dragover", (e) => {
+  if (dragIdx === null) return;
+  const li = e.target.closest("li[draggable='true']");
+  if (!li) return;
+  e.preventDefault();
+  document.querySelectorAll("#anim-list li.drag-over").forEach((x) => x.classList.remove("drag-over"));
+  if (+li.dataset.i !== dragIdx) li.classList.add("drag-over");
+});
+$("#anim-list").addEventListener("dragleave", (e) => {
+  const li = e.target.closest("li");
+  if (li) li.classList.remove("drag-over");
+});
+$("#anim-list").addEventListener("drop", (e) => {
+  const li = e.target.closest("li[draggable='true']");
+  if (dragIdx === null || !li) return;
+  e.preventDefault();
+  const to = +li.dataset.i;
+  const from = dragIdx;
+  dragIdx = null;
+  moveAnim(from, to);
+});
+$("#anim-list").addEventListener("dragend", () => {
+  dragIdx = null;
+  document.querySelectorAll("#anim-list li.dragging, #anim-list li.drag-over").forEach((x) => x.classList.remove("dragging", "drag-over"));
 });
 
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
@@ -107,6 +378,7 @@ document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("cli
   $("#play-help").hidden = mode !== "play";
   frame = 0; seqIdx = 0; seqLoop = 0;
   resetPlayer();
+  syncEditorFromCurrent();
   renderList();
   cv.focus();
 }));
@@ -119,7 +391,11 @@ $("#speed").addEventListener("input", (e) => { $("#speed-v").textContent = e.tar
 function step(d) {
   playing = false; $("#play").textContent = "▶";
   const a = currentAnim();
-  if (a) frame = (frame + d + a.images.length) % a.images.length;
+  if (a) {
+    const len = activeFrameIndices(a).length;
+    frame = (frame + d + len) % len;
+    highlightThumb();
+  }
   if (mode === "play" && player.anim) player.frame = (player.frame + d + player.anim.images.length) % player.anim.images.length;
 }
 
@@ -248,7 +524,7 @@ function drawBg(camX = 0) {
   return ground;
 }
 
-function drawSprite(a, idx, cx, groundY, dir = 1, alpha = 1) {
+function drawSprite(a, idx, cx, anchorY, dir = 1, alpha = 1, centered = false) {
   const im = a.images[idx];
   if (!im) return;
   const z = +$("#zoom").value * (window.devicePixelRatio || 1);
@@ -256,39 +532,48 @@ function drawSprite(a, idx, cx, groundY, dir = 1, alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.imageSmoothingEnabled = data.character.style === "hd";
-  ctx.translate(Math.round(cx), Math.round(groundY));
+  ctx.translate(Math.round(cx), Math.round(anchorY));
   if (dir < 0) ctx.scale(-1, 1);
-  const pad = (a.footPad || 0) * z;
-  ctx.drawImage(im, Math.round(-w / 2), Math.round(-h + pad), Math.round(w), Math.round(h));   // căn giữa đáy: chân chạm đất
+  if (centered) {
+    ctx.drawImage(im, Math.round(-w / 2), Math.round(-h / 2), Math.round(w), Math.round(h));
+  } else {
+    const pad = (a.footPad || 0) * z;
+    ctx.drawImage(im, Math.round(-w / 2), Math.round(-h + pad), Math.round(w), Math.round(h));   // căn giữa đáy: chân chạm đất
+  }
   ctx.restore();
 }
 
+let lastRealIdx = -1;
 function tick(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   const speed = +$("#speed").value;
   if (!cv.width) resize();
-  const W = cv.width;
+  const W = cv.width, H = cv.height;
   if (mode === "play") {
     if (playing) updatePlayer(dt, speed);
     cam += (player.x - cam) * Math.min(1, dt * 4);     // camera bám theo nhân vật
   } else cam = 0;
   const ground = drawBg(cam);
+  const item = isItemChar();
+  const anchorY = item ? H / 2 : ground;
 
   if (mode === "play") {
     const sx = W / 2 + player.x - cam;
     if (player.anim) {
-      if ($("#onion").checked && player.frame > 0) drawSprite(player.anim, player.frame - 1, sx, ground, player.dir, 0.3);
-      drawSprite(player.anim, player.frame, sx, ground, player.dir);
+      if ($("#onion").checked && player.frame > 0) drawSprite(player.anim, player.frame - 1, sx, anchorY, player.dir, 0.3, item);
+      drawSprite(player.anim, player.frame, sx, anchorY, player.dir, 1, item);
       $("#frame-info").textContent = `${player.anim.label} · frame ${player.frame + 1}/${player.anim.images.length}`;
     }
   } else {
     const a = currentAnim();
     if (a) {
+      const fpsNow = (mode === "single" && !$("#edit-bar").hidden) ? editFps : a.fps;
+      const active = activeFrameIndices(a);
       if (playing) {
-        acc += dt * a.fps * speed;
+        acc += dt * fpsNow * speed;
         while (acc >= 1) {
           acc -= 1; frame++;
-          if (frame >= a.images.length) {
+          if (frame >= active.length) {
             frame = 0;
             if (mode === "sequence") {
               seqLoop++;
@@ -299,15 +584,19 @@ function tick(now) {
         }
       }
       const b = currentAnim() || a;
-      frame = Math.min(frame, b.images.length - 1);
-      if ($("#onion").checked) drawSprite(b, (frame - 1 + b.images.length) % b.images.length, W / 2, ground, 1, 0.3);
-      drawSprite(b, frame, W / 2, ground);
-      $("#frame-info").textContent = `${b.label} · frame ${frame + 1}/${b.images.length} · ${b.images[0].naturalWidth}×${b.images[0].naturalHeight}`;
+      const bActive = activeFrameIndices(b);
+      frame = Math.min(frame, bActive.length - 1);
+      const realIdx = bActive[frame];
+      const prevIdx = bActive[(frame - 1 + bActive.length) % bActive.length];
+      if ($("#onion").checked) drawSprite(b, prevIdx, W / 2, anchorY, 1, 0.3, item);
+      drawSprite(b, realIdx, W / 2, anchorY, 1, 1, item);
+      if (realIdx !== lastRealIdx) { lastRealIdx = realIdx; highlightThumb(); }
+      $("#frame-info").textContent = `${b.label} · frame ${frame + 1}/${bActive.length} · ${fpsNow} fps · ${b.images[0].naturalWidth}×${b.images[0].naturalHeight}`;
     } else {
       $("#frame-info").textContent = mode === "sequence" ? "Chưa bật animation nào trong chuỗi" : "";
     }
   }
-  if ($("#guide").checked) {
+  if (!item && $("#guide").checked) {
     ctx.strokeStyle = "rgba(255,0,80,.8)"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(0, ground + 0.5); ctx.lineTo(W, ground + 0.5); ctx.stroke();
   }

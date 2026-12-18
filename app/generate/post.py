@@ -60,12 +60,14 @@ def pick_backdrop(path: Path, near: float = 0.12) -> str:
 
 # ---------------------------------------------------------------- chống rung
 
-def _anchor(alpha: np.ndarray) -> tuple[float, float] | None:
-    """Điểm neo bền: trọng tâm theo chiều ngang của 60% trên của hình (đầu, thân: ít đung đưa hơn gấu váy),
-    và đáy hình (chân) theo chiều dọc."""
+def _anchor(alpha: np.ndarray, center_y: bool = False) -> tuple[float, float] | None:
+    """Điểm neo bền: nhân vật lấy trọng tâm ngang của 60% trên (đầu, thân: ít đung đưa hơn gấu váy) và đáy chân;
+    vật phẩm (center_y=True) lấy trọng tâm cả ngang lẫn dọc để khi xoay/phát sáng không bị dời tâm."""
     ys, xs = np.nonzero(alpha >= 128)
     if len(xs) < 20:
         return None
+    if center_y:
+        return float(xs.mean()), float(ys.mean())
     top, bottom = ys.min(), ys.max()
     upper = ys <= top + 0.6 * (bottom - top)
     return float(xs[upper].mean()), float(np.percentile(ys, 99.5))
@@ -127,8 +129,9 @@ def write_result(d: Path, frames: list[str], imgs: list[Image.Image], gif_scale:
     return w, h
 
 
-def stabilize_frames(imgs: list[Image.Image], loop: bool) -> tuple[list[Image.Image], list[tuple[int, int]]]:
-    anchors = [_anchor(np.asarray(im)[..., 3]) for im in imgs]
+def stabilize_frames(imgs: list[Image.Image], loop: bool, *,
+                     center_y: bool = False) -> tuple[list[Image.Image], list[tuple[int, int]]]:
+    anchors = [_anchor(np.asarray(im)[..., 3], center_y=center_y) for im in imgs]
     offs = drift_offsets(anchors, loop)
     pad = max(max(abs(x), abs(y)) for x, y in offs)
     if pad == 0:
@@ -136,7 +139,8 @@ def stabilize_frames(imgs: list[Image.Image], loop: bool) -> tuple[list[Image.Im
     return [_shift(im, dx, dy, pad) for im, (dx, dy) in zip(imgs, offs)], offs
 
 
-def stabilize_result(d: Path, frames: list[str], loop: bool, gif_scale: int = 1) -> dict | None:
+def stabilize_result(d: Path, frames: list[str], loop: bool, gif_scale: int = 1, *,
+                     center_y: bool = False) -> dict | None:
     """Căn lại các frame trong thư mục kết quả, ghi đè fNN.png, sheet.png, sheet.json, preview.gif.
     Trả về {'w','h','offsets'} hoặc None nếu không cần."""
     if len(frames) < 3:
@@ -144,14 +148,15 @@ def stabilize_result(d: Path, frames: list[str], loop: bool, gif_scale: int = 1)
     imgs = [Image.open(d / f).convert("RGBA") for f in frames]
     if len({im.size for im in imgs}) != 1:
         return None
-    out, offs = stabilize_frames(imgs, loop)
+    out, offs = stabilize_frames(imgs, loop, center_y=center_y)
     if out is imgs:
         return {"w": imgs[0].width, "h": imgs[0].height, "offsets": offs}
     w, h = write_result(d, frames, out, gif_scale)
     return {"w": w, "h": h, "offsets": offs}
 
 
-def finish_hd(d: Path, frames: list[str], raws: list[str], loop: bool, long_side: int, margin: int = 8) -> dict:
+def finish_hd(d: Path, frames: list[str], raws: list[str], loop: bool, long_side: int, margin: int = 8, *,
+              center_y: bool = False) -> dict:
     """Bản HD: lấy lại chi tiết bị mặt nạ bỏ sót từng khung (trang sức, vải mỏng) từ ảnh thô còn nền,
     chống trôi, rồi cắt khung chung và thu về long_side. Các frame vào chưa cắt khung, cùng cỡ với ảnh thô."""
     imgs = [Image.open(d / f).convert("RGBA") for f in frames]
@@ -165,7 +170,7 @@ def finish_hd(d: Path, frames: list[str], raws: list[str], loop: bool, long_side
             fixed.append(Image.fromarray(cut, "RGBA"))
         imgs = fixed
     if len(imgs) >= 3:
-        imgs, _ = stabilize_frames(imgs, loop)
+        imgs, _ = stabilize_frames(imgs, loop, center_y=center_y)
     # một khung cắt chung cho cả animation (giữ vị trí tương đối giữa các frame)
     box = None
     for im in imgs:
@@ -326,3 +331,48 @@ def set_fps(d: Path, frames: list[str], fps: float, gif_scale: int = 1) -> None:
     imgs = [Image.open(d / f).convert("RGBA") for f in frames]
     if imgs:
         write_gif(d / "preview.gif", imgs, dur, gif_scale)
+
+
+def rebuild_result(d: Path, imgs: list[Image.Image], fps: float, gif_scale: int = 1) -> tuple[list[str], int, int]:
+    """Ghi lại toàn bộ fNN.png, sheet.png, sheet.json và preview.gif từ danh sách ảnh mới và FPS mới."""
+    if not imgs:
+        raise ValueError("Animation phải còn ít nhất 1 frame")
+    import re
+    for f in list(d.iterdir()):
+        if f.is_file() and re.fullmatch(r"f\d{2,3}\.png", f.name):
+            f.unlink()
+    names: list[str] = []
+    for i, im in enumerate(imgs):
+        name = f"f{i:02d}.png"
+        im.save(d / name)
+        names.append(name)
+    w, h = imgs[0].size
+    sheet = Image.new("RGBA", (w * len(imgs), h), (0, 0, 0, 0))
+    for i, im in enumerate(imgs):
+        sheet.paste(im, (i * w, 0))
+    sheet.save(d / "sheet.png")
+    dur = max(10, int(round(1000 / fps)))
+    meta = {
+        "frames": {
+            f"frame_{i:02d}.png": {
+                "frame": {"x": i * w, "y": 0, "w": w, "h": h},
+                "rotated": False,
+                "trimmed": False,
+                "spriteSourceSize": {"x": 0, "y": 0, "w": w, "h": h},
+                "sourceSize": {"w": w, "h": h},
+                "duration": dur,
+            }
+            for i in range(len(imgs))
+        },
+        "meta": {
+            "app": "Sprite Studio",
+            "image": "sheet.png",
+            "format": "RGBA8888",
+            "size": {"w": sheet.width, "h": sheet.height},
+            "scale": "1",
+        },
+    }
+    (d / "sheet.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    write_gif(d / "preview.gif", imgs, dur, gif_scale)
+    return names, w, h
+

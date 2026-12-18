@@ -73,6 +73,7 @@ class GenJob:
     smooth: str = "normal"          # normal | smooth | very_smooth
     hd_size: int = 384
     held: str = ""                  # slug vật phẩm nhân vật cầm trên tay ("" = không cầm)
+    grip: str = "auto"              # auto | two_hands | right_hand | left_hand
 
     def to_dict(self):
         return asdict(self)
@@ -84,6 +85,10 @@ class Library:
     def __init__(self, root: Path):
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def trash_dir(self) -> Path:
+        return self.root.parent / "trash"
 
     def char_dir(self, slug: str) -> Path:
         return self.root / slug
@@ -115,9 +120,11 @@ class Library:
             if poses.is_dir():
                 for f in poses.glob("*.png"):
                     f.unlink()
+            if kind == "item":           # ảnh vật phẩm đổi: xoá các ảnh tư thế nhân vật đang cầm vật phẩm này
+                for f in self.root.glob(f"*/poses/*__cam_{slug}*.png"):
+                    f.unlink(missing_ok=True)
         (d / "character.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
         return info
-
 
     def delete_character(self, slug: str, jobs: list[dict] | None = None) -> Path | None:
         """Chuyển thư mục nhân vật vào data/trash/<tên>_<thời gian>/ (lỡ tay còn lấy lại được)."""
@@ -125,19 +132,66 @@ class Library:
         d = self.char_dir(slug)
         if not (d.is_dir() and d.resolve().parent == self.root.resolve()):
             return None
-        trash = self.root.parent / "trash" / f"{slug}_{time.strftime('%Y%m%d-%H%M%S')}"
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        trash = self.trash_dir / f"{slug}_{stamp}"
+        while trash.exists():
+            trash = self.trash_dir / f"{slug}_{stamp}_{uuid.uuid4().hex[:4]}"
         trash.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(d), str(trash))
         if jobs is not None:
             (trash / "jobs.json").write_text(json.dumps(jobs, ensure_ascii=False, indent=1), encoding="utf-8")
         return trash
 
+    def _trash_entry_dir(self, trash_id: str) -> Path:
+        if not trash_id or "/" in trash_id or "\\" in trash_id or ".." in trash_id:
+            raise ValueError("Mã thùng rác không hợp lệ")
+        d = self.trash_dir / trash_id
+        if not (d.is_dir() and self.trash_dir.is_dir() and d.resolve().parent == self.trash_dir.resolve()):
+            raise ValueError("Không tìm thấy mục này trong thùng rác")
+        return d
+
+    def list_trash(self) -> list[dict]:
+        """Danh sách nhân vật/vật phẩm đang nằm trong data/trash (mới xoá đứng trước)."""
+        if not self.trash_dir.is_dir():
+            return []
+        out = []
+        for f in self.trash_dir.glob("*/character.json"):
+            try:
+                d = f.parent
+                info = json.loads(f.read_text(encoding="utf-8"))
+                jf = d / "jobs.json"
+                jlist = json.loads(jf.read_text(encoding="utf-8")) if jf.is_file() else []
+                anim_count = sum(1 for j in jlist if j.get("kind", "anim") == "anim" and j.get("status") == "done")
+                out.append({
+                    "id": d.name,
+                    "slug": info.get("slug") or slugify(info.get("name", d.name)),
+                    "name": info.get("name") or d.name,
+                    "kind": info.get("kind", "character"),
+                    "style": info.get("style", "pixel"),
+                    "subject": info.get("subject", ""),
+                    "deleted_at": d.stat().st_mtime,
+                    "anim_count": anim_count,
+                })
+            except Exception:
+                pass
+        return sorted(out, key=lambda x: x["deleted_at"], reverse=True)
+
+    def purge_trash(self, trash_id: str) -> None:
+        """Xoá hẳn một mục khỏi thùng rác."""
+        import shutil
+        d = self._trash_entry_dir(trash_id)
+        shutil.rmtree(d)
+
 
 POSE_VERSION = 2   # tăng khi đổi cách tạo ảnh tư thế: ảnh cũ sẽ được tạo lại
 
 
-def pose_path(char_dir: Path, view: str, held: str = "") -> Path:
-    tail = f"__cam_{slugify(held)}" if held else ""
+def pose_path(char_dir: Path, view: str, held: str = "", grip: str = "auto") -> Path:
+    tail = ""
+    if held:
+        tail = f"__cam_{slugify(held)}"
+        if grip and grip != "auto":
+            tail += f"__{slugify(grip)}"
     return char_dir / "poses" / f"{slugify(view)}{tail}.v{POSE_VERSION}.png"
 
 
@@ -145,10 +199,10 @@ def prev_pose_path(pose: Path) -> Path:
     return pose.with_name(pose.stem + "_prev.png")
 
 
-def edit_pose(char_dir: Path, view: str, op: str, held: str = "") -> None:
+def edit_pose(char_dir: Path, view: str, op: str, held: str = "", grip: str = "auto") -> None:
     """op='flip': lật ngang (nhân vật quay sai hướng); op='undo': đổi chỗ với bản vẽ trước."""
     from PIL import Image
-    p = pose_path(char_dir, view, held)
+    p = pose_path(char_dir, view, held, grip)
     if not p.is_file():
         raise ValueError("Chưa có ảnh tư thế cho góc nhìn này")
     if op == "flip":
@@ -184,8 +238,9 @@ class GenQueue:
     def _load(self):
         if self.index.is_file():
             try:
+                known = set(GenJob.__dataclass_fields__)
                 for d in json.loads(self.index.read_text(encoding="utf-8")):
-                    j = GenJob(**d)
+                    j = GenJob(**{k: v for k, v in d.items() if k in known})
                     if j.status in ACTIVE:      # máy chủ tắt giữa chừng: chạy lại từ đầu
                         j.status, j.prompt_id, j.position = "queued", None, None
                     self.jobs[j.id] = j
@@ -202,15 +257,17 @@ class GenQueue:
 
     # ---------- thao tác ----------
     def submit_pose(self, character: str, view: str, style: str, subject: str, seed: int | None = None,
-                    held: str = "") -> GenJob:
+                    held: str = "", grip: str = "auto") -> GenJob:
         if not self.lib.get_character(character):
             raise ValueError("Chưa có nhân vật này")
-        if view not in workflows.VIEW_TEXT:
+        if view not in workflows.VIEW_TEXT and not (held and view == "keep facing direction"):
             raise ValueError("Góc nhìn này không cần chuẩn bị tư thế")
+        if grip not in workflows.GRIPS:
+            raise ValueError("Kiểu cầm không hợp lệ")
         self._check_held(held)
         j = GenJob(id=uuid.uuid4().hex[:10], character=character, action="pose", view=view, style=style,
                    seed=seed if seed is not None else int(time.time() * 1000) % 2**31, subject=subject,
-                   kind="pose", loop=False, held=held)
+                   kind="pose", loop=False, held=held, grip=grip if held else "auto")
         with self.lock:
             self.jobs[j.id] = j
         self._save()
@@ -224,8 +281,8 @@ class GenQueue:
                 raise ValueError("Không có vật phẩm này")
 
     def delete_character(self, slug: str) -> Path | None:
-        """Xoá nhân vật/vật phẩm cùng mọi kết quả (chuyển vào data/trash); huỷ các lượt đang chờ của nó."""
-        for j in [j for j in self.jobs.values() if j.character == slug]:
+        """Xoá nhân vật/vật phẩm cùng mọi kết quả (chuyển vào data/trash); huỷ các lượt đang chờ liên quan."""
+        for j in [j for j in self.jobs.values() if j.character == slug or (j.held == slug and j.status in ACTIVE)]:
             self.cancel(j.id)
         with self.lock:
             removed = [self.jobs.pop(k).to_dict() for k in [k for k, j in self.jobs.items() if j.character == slug]]
@@ -233,23 +290,126 @@ class GenQueue:
         self._save()
         return trash
 
+    def restore_character(self, trash_id: str) -> dict:
+        """Khôi phục nhân vật/vật phẩm từ data/trash về data/library kèm toàn bộ danh sách animation cũ."""
+        import shutil
+        d = self.lib._trash_entry_dir(trash_id)
+        cf = d / "character.json"
+        if not cf.is_file():
+            raise ValueError("Mục thùng rác thiếu thông tin nhân vật")
+        info = json.loads(cf.read_text(encoding="utf-8"))
+        slug = slugify(info.get("slug") or info.get("name") or d.name)
+        info["slug"] = slug
+        dst = self.lib.char_dir(slug)
+        if dst.exists():
+            raise ValueError(f'Đã có "{info.get("name", slug)}" trong thư viện. Hãy xoá bản hiện tại trước khi khôi phục.')
+        jf = d / "jobs.json"
+        saved_jobs = json.loads(jf.read_text(encoding="utf-8")) if jf.is_file() else []
+        shutil.move(str(d), str(dst))
+        (dst / "jobs.json").unlink(missing_ok=True)
+        (dst / "character.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+        known = set(GenJob.__dataclass_fields__)
+        with self.lock:
+            for jd in saved_jobs:
+                j = GenJob(**{k: v for k, v in jd.items() if k in known})
+                j.character = slug
+                if j.status in ACTIVE:
+                    j.status, j.prompt_id, j.position = "cancelled", None, None
+                self.jobs[j.id] = j
+        self._save()
+        return info
+
+    def rename_character(self, slug: str, new_name: str) -> dict:
+        """Đổi tên nhân vật/vật phẩm, di chuyển thư mục và cập nhật lại toàn bộ job cùng ảnh tư thế cầm tay."""
+        import shutil
+        new_name = new_name.strip()
+        if not new_name:
+            raise ValueError("Tên mới không được để trống")
+        info = self.lib.get_character(slug)
+        if not info:
+            raise ValueError("Không có nhân vật hoặc vật phẩm này")
+        new_slug = slugify(new_name)
+        if new_slug == slug:
+            info["name"] = new_name
+            (self.lib.char_dir(slug) / "character.json").write_text(
+                json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            return info
+        dst = self.lib.char_dir(new_slug)
+        if dst.exists():
+            raise ValueError(f'Đã có mục trùng tên "{new_name}" ({new_slug}) trong thư viện')
+        with self.lock:
+            busy = [j for j in self.jobs.values() if j.status in ACTIVE and (j.character == slug or j.held == slug)]
+            if busy:
+                raise ValueError("Đang có lượt tạo chạy cho mục này. Hãy chờ xong hoặc huỷ trước khi đổi tên.")
+            shutil.move(str(self.lib.char_dir(slug)), str(dst))
+            info["slug"] = new_slug
+            info["name"] = new_name
+            (dst / "character.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+            for j in self.jobs.values():
+                if j.character == slug:
+                    j.character = new_slug
+                if j.held == slug:
+                    j.held = new_slug
+            if info.get("kind") == "item":
+                old_tag, new_tag = f"__cam_{slug}", f"__cam_{new_slug}"
+                for p in self.lib.root.glob(f"*/poses/*{old_tag}*.png"):
+                    p.rename(p.with_name(p.name.replace(old_tag, new_tag, 1)))
+        self._save()
+        return info
+
+    def duplicate_character(self, slug: str, new_name: str | None = None) -> dict:
+        """Nhân bản nhân vật/vật phẩm (chép ảnh gốc, thông tin và ảnh tư thế) để tạo biến thể mới."""
+        import shutil
+        info = self.lib.get_character(slug)
+        if not info:
+            raise ValueError("Không có nhân vật hoặc vật phẩm này")
+        base_name = (new_name or "").strip()
+        if not base_name:
+            cand = f"{info['name']} (bản sao)"
+            n = 2
+            while self.lib.char_dir(slugify(cand)).exists():
+                cand = f"{info['name']} (bản sao {n})"
+                n += 1
+            base_name = cand
+        new_slug = slugify(base_name)
+        dst = self.lib.char_dir(new_slug)
+        if dst.exists():
+            raise ValueError(f'Đã có "{base_name}" trong thư viện')
+        src = self.lib.char_dir(slug)
+        dst.mkdir(parents=True, exist_ok=True)
+        if (src / "source.png").is_file():
+            shutil.copy2(src / "source.png", dst / "source.png")
+        if (src / "poses").is_dir():
+            shutil.copytree(src / "poses", dst / "poses")
+        new_info = dict(info)
+        new_info.update(slug=new_slug, name=base_name, created=time.time())
+        (dst / "character.json").write_text(json.dumps(new_info, ensure_ascii=False, indent=2), encoding="utf-8")
+        return new_info
+
     def submit(self, character: str, actions: list[str], view: str, style: str, subject: str,
                custom_motion: str, variants: int, seed: int | None, frames: int = 33,
-               use_pose: bool = True, smooth: str = "normal", hd_size: int = 384, held: str = "") -> list[GenJob]:
+               use_pose: bool = True, smooth: str = "normal", hd_size: int = 384, held: str = "",
+               grip: str = "auto") -> list[GenJob]:
         if smooth not in workflows.SMOOTHNESS:
             raise ValueError("Độ mượt không hợp lệ")
         if hd_size not in workflows.HD_SIZES:
             raise ValueError("Kích thước HD không hợp lệ")
+        if grip not in workflows.GRIPS:
+            raise ValueError("Kiểu cầm không hợp lệ")
         if smooth == "very_smooth":
             frames = max(frames, 49)     # đủ khung video để chọn x3 frame sprite
         char = self.lib.get_character(character)
         if not char:
             raise ValueError("Chưa có nhân vật này")
         if char.get("kind") == "item":           # vật phẩm: giữ nguyên ảnh gốc, không cầm gì
-            view, use_pose, held = "keep facing direction", False, ""
+            view, use_pose, held, grip = "keep facing direction", False, "", "auto"
         self._check_held(held)
         if held:
             use_pose = True                       # cầm vật phẩm: phải vẽ tư thế có vật phẩm trên tay
+        else:
+            grip = "auto"
+        can_pose = (view in workflows.VIEW_TEXT) or bool(held)
         if frames < 9 or frames > 81 or (frames - 1) % 4:
             raise ValueError("Số frame video phải dạng 4n+1, từ 9 đến 81")
         out = []
@@ -262,8 +422,8 @@ class GenQueue:
                     j = GenJob(id=uuid.uuid4().hex[:10], character=character, action=a, view=view,
                                style=style, seed=base_seed + v * 7919, subject=subject,
                                custom_motion=custom_motion, loop=workflows.ACTIONS[a][1], frames=frames,
-                               use_pose=use_pose and view in workflows.VIEW_TEXT, smooth=smooth, hd_size=hd_size,
-                               held=held if view in workflows.VIEW_TEXT else "")
+                               use_pose=use_pose and can_pose, smooth=smooth, hd_size=hd_size,
+                               held=held if can_pose else "", grip=grip if (held and can_pose) else "auto")
                     self.jobs[j.id] = j
                     out.append(j)
         self._save()
@@ -308,31 +468,127 @@ class GenQueue:
         with self.lock:
             j = self.jobs[job_id]
             j.chosen = chosen
-            if chosen:   # mỗi hành động của một nhân vật chỉ chọn một bản
+            if chosen:   # mỗi (nhân vật, hành động, vật phẩm cầm) chỉ chọn một bản
                 for o in self.jobs.values():
-                    if o.id != j.id and o.character == j.character and o.action == j.action:
+                    if (o.id != j.id and o.character == j.character
+                            and o.action == j.action and (o.held or "") == (j.held or "")):
                         o.chosen = False
         self._save()
 
+    def has_anim_backup(self, j: GenJob) -> bool:
+        return (self.result_dir(j) / "_backup" / "orig.json").is_file()
+
+    def edit_job_anim(self, job_id: str, *, fps: float | None = None,
+                      keep_frames: list[str] | None = None, reset: bool = False) -> GenJob:
+        """Sửa FPS và/hoặc bỏ frame lỗi/trùng cho animation đã xong; lần đầu sửa tự sao lưu bản gốc vào _backup/."""
+        import shutil
+        from PIL import Image
+
+        with self.lock:
+            j = self.jobs.get(job_id)
+            if not j or j.kind != "anim" or j.status != "done":
+                raise ValueError("Chỉ sửa được animation đã hoàn thành")
+            d = self.result_dir(j)
+            bdir = d / "_backup"
+
+            if reset:
+                if not (bdir / "orig.json").is_file():
+                    raise ValueError("Chưa có bản gốc để khôi phục")
+                orig = json.loads((bdir / "orig.json").read_text(encoding="utf-8"))
+                for f in list(d.iterdir()):
+                    if f.is_file() and (re.fullmatch(r"f\d{2,3}\.png", f.name)
+                                        or f.name in ("sheet.png", "sheet.json", "preview.gif")):
+                        f.unlink()
+                for f in bdir.iterdir():
+                    if f.is_file() and f.name != "orig.json":
+                        shutil.copy2(f, d / f.name)
+                shutil.rmtree(bdir)
+                j.outputs.update(
+                    frames=orig["frames"],
+                    count=len(orig["frames"]),
+                    fps=orig["fps"],
+                    w=orig.get("w"),
+                    h=orig.get("h"),
+                    edited=False,
+                )
+                self._save()
+                return j
+
+            cur_frames = list(j.outputs.get("frames") or [])
+            if not cur_frames:
+                raise ValueError("Animation không có frame nào")
+            new_fps = float(j.outputs.get("fps", 10)) if fps is None else round(float(fps), 2)
+            if new_fps < 1.0 or new_fps > 60.0:
+                raise ValueError("FPS phải từ 1 đến 60")
+            wanted = cur_frames if keep_frames is None else list(keep_frames)
+            if not wanted:
+                raise ValueError("Animation phải giữ lại ít nhất 1 frame")
+            if any(f not in cur_frames for f in wanted):
+                raise ValueError("Danh sách frame không hợp lệ")
+
+            # Lần đầu sửa: sao lưu bản gốc để người dùng có thể khôi phục
+            if not (bdir / "orig.json").is_file():
+                bdir.mkdir(parents=True, exist_ok=True)
+                for f in cur_frames:
+                    if (d / f).is_file():
+                        shutil.copy2(d / f, bdir / f)
+                for extra in ("sheet.png", "sheet.json", "preview.gif"):
+                    if (d / extra).is_file():
+                        shutil.copy2(d / extra, bdir / extra)
+                (bdir / "orig.json").write_text(json.dumps({
+                    "frames": cur_frames,
+                    "fps": j.outputs.get("fps", 10),
+                    "w": j.outputs.get("w"),
+                    "h": j.outputs.get("h"),
+                }, indent=1), encoding="utf-8")
+
+            imgs = [Image.open(d / f).convert("RGBA").copy() for f in wanted]
+            gif_scale = 8 if j.style == "pixel" else 1
+            new_names, w, h = post.rebuild_result(d, imgs, new_fps, gif_scale=gif_scale)
+            j.outputs.update(
+                frames=new_names,
+                count=len(new_names),
+                fps=new_fps,
+                w=w,
+                h=h,
+                edited=True,
+                gif="preview.gif",
+                json="sheet.json",
+                sheet="sheet.png",
+            )
+        self._save()
+        return j
+
     def delete(self, job_id: str):
+        import shutil
         self.cancel(job_id)
         with self.lock:
             j = self.jobs.pop(job_id, None)
         if j:
             d = self.result_dir(j)
             if d.is_dir():
-                for f in d.iterdir():
-                    f.unlink()
-                d.rmdir()
+                shutil.rmtree(d)
         self._save()
 
-    def picked(self, character: str) -> dict[str, GenJob]:
-        """Mỗi hành động: bản đã chọn, nếu chưa chọn thì bản xong gần nhất."""
+    def picked(self, character: str, held: str | None = None) -> dict[str, GenJob]:
+        """Mỗi hành động: bản đã chọn, nếu chưa chọn thì bản xong gần nhất. Có thể lọc theo vật phẩm cầm (`held`)."""
         out: dict[str, GenJob] = {}
         for j in sorted(self.list(character), key=lambda j: j.created):
-            if j.status == "done" and (j.action not in out or j.chosen or not out[j.action].chosen):
+            if j.status != "done":
+                continue
+            if held is not None and (j.held or "") != held:
+                continue
+            if j.action not in out or j.chosen or not out[j.action].chosen:
                 out[j.action] = j
         return out
+
+    def held_sets(self, character: str) -> list[str]:
+        """Các bộ trang bị cầm tay đã có animation xong của nhân vật ("" = tay không, còn lại là slug vật phẩm)."""
+        seen = []
+        for j in sorted(self.list(character), key=lambda j: j.created):
+            if j.status == "done" and (j.held or "") not in seen:
+                seen.append(j.held or "")
+        return seen
 
     def result_dir(self, j: GenJob) -> Path:
         return self.lib.char_dir(j.character) / "results" / j.id
@@ -421,7 +677,7 @@ class GenQueue:
         g = workflows.build_pose(workflows.load_edit_template(j.style), image=image, view=j.view, style=j.style,
                                  seed=seed, prefix=f"sprite_studio/{j.character}/pose_{j.id}",
                                  model_files=self.model_files_fn(), backdrop=post.pick_backdrop(src),
-                                 item_image=item_image, item_desc=item_desc)
+                                 item_image=item_image, item_desc=item_desc, grip=j.grip)
         h = self._wait(j, c, g)
         imgs = [im for out in h.get("outputs", {}).values() for im in out.get("images", [])]
         ref = next((im for im in imgs if "_raw" not in im["filename"]), None)
@@ -430,7 +686,7 @@ class GenQueue:
             raise ComfyError("Không thấy ảnh tư thế trong kết quả của ComfyUI")
         base = re.sub(r"(_x\d+)?\.png$", "", ref["filename"])
         data = c.view(base + ".png", ref.get("subfolder", ""))
-        out = pose_path(self.lib.char_dir(j.character), j.view, j.held)
+        out = pose_path(self.lib.char_dir(j.character), j.view, j.held, j.grip)
         out.parent.mkdir(parents=True, exist_ok=True)
         if out.is_file():                    # giữ bản trước để quay lại nếu bản mới tệ hơn
             prev_pose_path(out).write_bytes(out.read_bytes())
@@ -463,7 +719,7 @@ class GenQueue:
                 return
             start = self.lib.char_dir(j.character) / "source.png"
             if j.use_pose:
-                start = pose_path(self.lib.char_dir(j.character), j.view, j.held)
+                start = pose_path(self.lib.char_dir(j.character), j.view, j.held, j.grip)
                 if not start.is_file():          # chưa có ảnh tư thế cho góc nhìn này: tạo trước
                     start = self._make_pose(j, c, j.seed)
                     self._set_status(j, "submitting")
@@ -473,7 +729,8 @@ class GenQueue:
             g = workflows.build(tpl, image=image, subject=j.subject, action=j.action, view=j.view,
                                 custom_motion=j.custom_motion, style=j.style, seed=j.seed, prefix=prefix,
                                 model_files=self.model_files_fn(), frames=j.frames, smooth=j.smooth,
-                                hd_size=j.hd_size, backdrop=post.pick_backdrop(start), held=self._held_desc(j))
+                                hd_size=j.hd_size, backdrop=post.pick_backdrop(start), held=self._held_desc(j),
+                                grip=j.grip)
             h = self._wait(j, c, g)
             self._set_status(j, "saving")
         except Cancelled:
@@ -481,11 +738,13 @@ class GenQueue:
         j.outputs = self._collect(j, c, h)
         d = self.result_dir(j)
         raws = self._collect_raw(j, c, h) if j.style == "hd" else []
+        char_info = self.lib.get_character(j.character) or {}
+        is_item = char_info.get("kind") == "item"
         try:
             if j.style == "hd":
-                st = post.finish_hd(d, j.outputs["frames"], raws, j.loop, j.hd_size)
+                st = post.finish_hd(d, j.outputs["frames"], raws, j.loop, j.hd_size, center_y=is_item)
             else:
-                st = post.stabilize_result(d, j.outputs["frames"], j.loop, gif_scale=8)
+                st = post.stabilize_result(d, j.outputs["frames"], j.loop, gif_scale=8, center_y=is_item)
             if st:
                 j.outputs.update(w=st["w"], h=st["h"])
             info = " ".join(str(t) for out in h.get("outputs", {}).values() for t in out.get("text", []))

@@ -15,16 +15,19 @@
 </header>
 <div class="vlayout">
   <aside class="vpanel">
+    <label id="held-switch-wrap" class="held-switch" hidden>Trang bị cầm tay
+      <select id="held-switch"></select>
+    </label>
     <div class="tabs">
       <button data-mode="single" class="on">Từng animation</button>
       <button data-mode="sequence">Chuỗi</button>
-      <button data-mode="play">Sân thử</button>
+      <button data-mode="play" id="tab-play">Sân thử</button>
     </div>
     <ul id="anim-list" class="alist"></ul>
     <p class="sub" id="empty" hidden>Nhân vật này chưa có animation nào xong.</p>
     <div id="seq-opts" hidden>
       <label>Số vòng mỗi animation lặp<select id="seq-loops"><option>1</option><option selected>2</option><option>3</option></select></label>
-      <p class="sub">Bấm vào từng animation để bật/tắt trong chuỗi. Chuỗi chạy theo thứ tự danh sách.</p>
+      <p class="sub">Bấm vào tên để bật/tắt; <b>kéo thả</b> (hoặc bấm ↑/↓) để đổi thứ tự phát trong chuỗi.</p>
     </div>
     <div id="play-help" hidden class="keys">
       <div><kbd>←</kbd><kbd>→</kbd> hoặc <kbd>A</kbd><kbd>D</kbd> đi</div>
@@ -33,6 +36,7 @@
       <div><kbd>H</kbd> bị đánh · <kbd>L</kbd> gục ngã</div>
       <p class="sub" id="key-map"></p>
     </div>
+    <div id="viewer-store" class="vstore" hidden></div>
   </aside>
   <main class="vmain">
     <div class="stage-wrap" id="stage-wrap"><canvas id="cv"></canvas></div>
@@ -47,7 +51,24 @@
         <option value="checker">Caro</option><option value="dark">Tối</option><option value="light">Sáng</option>
         <option value="green">Xanh lá</option><option value="scene" selected>Cảnh rừng</option></select></label>
       <label class="inline"><input type="checkbox" id="onion"> Bóng frame trước</label>
-      <label class="inline"><input type="checkbox" id="guide"> Đường chân</label>
+      <label class="inline" id="guide-wrap"><input type="checkbox" id="guide"> Đường chân</label>
+    </div>
+
+    <div id="edit-bar" class="edit-bar" hidden>
+      <div class="edit-head">
+        <b>Chỉnh sửa nhanh</b>
+        <label class="inline">FPS lưu
+          <button type="button" id="fps-dec" class="small">−</button>
+          <input id="edit-fps" type="number" min="1" max="60" step="0.5" value="10">
+          <button type="button" id="fps-inc" class="small">+</button>
+        </label>
+        <span id="edit-hint" class="sub">Bấm vào frame để bỏ/giữ (xem thử ngay trên khung chiếu).</span>
+        <div class="edit-acts">
+          <button type="button" id="edit-save" class="small primary" disabled>Lưu thay đổi</button>
+          <button type="button" id="edit-reset" class="small" hidden>Khôi phục gốc</button>
+        </div>
+      </div>
+      <div id="frame-strip" class="frame-strip"></div>
     </div>
   </main>
 </div>

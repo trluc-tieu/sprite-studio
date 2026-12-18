@@ -1,17 +1,30 @@
 # Sprite Studio
 
-Công cụ tạo animation sprite cho game từ một ảnh nhân vật, chạy trên ComfyUI ở máy bạn.
-Gồm hai trang:
+Công cụ tạo animation sprite cho game từ một ảnh nhân vật hoặc vật phẩm, chạy trên ComfyUI ở máy bạn (hoặc Google Colab).
+Gồm ba trang:
 
-- **Tạo animation** (`/animate`): tạo nhân vật từ một ảnh, chọn hành động (đi, chạy, chém, niệm phép...), góc nhìn, số bản;
-  công cụ xếp hàng chạy trên ComfyUI, hiện xem trước, cho chọn bản đẹp nhất và xuất **Godot SpriteFrames (.tres)**
-  hoặc gói chung (từng frame PNG, sprite sheet + JSON kiểu Aseprite, GIF).
-  Trước khi tạo animation, công cụ vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose) bằng FLUX.2 klein;
-  có thể xem trước và vẽ lại tư thế này. Độ mượt x2/x3 tăng số frame sprite.
-- **Xem tổng hợp** (`/viewer`): xem từng animation to, có tua frame, đổi tốc độ, bóng frame trước, đường chân;
-  chế độ **Chuỗi** chạy nối các animation để xem độ liền mạch; **Sân thử** điều khiển nhân vật bằng phím
+- **Tạo animation** (`/animate`): tạo **nhân vật** hoặc **vật phẩm** (kiếm, trượng, khiên, rương, đồng xu...) từ một ảnh;
+  chọn hành động, góc nhìn, số bản, **vật phẩm cầm trên tay** kèm **kiểu cầm** (một tay / hai tay / tay phải / tay trái),
+  hỗ trợ **dịch tự động & thủ công mô tả sang tiếng Anh**;
+  công cụ xếp hàng chạy trên ComfyUI, hiện xem trước, cho chọn bản đẹp nhất (tách riêng theo từng bộ vật phẩm cầm)
+  và xuất **Godot SpriteFrames (.tres)**, **Unity (.png + .png.meta cắt sẵn)**, **Atlas gộp (Aseprite JSON)** hoặc gói chung (từng frame PNG, sprite sheet + JSON, GIF).
+  Trước khi tạo animation, công cụ vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose, ghép vật phẩm vào tay) bằng FLUX.2 klein;
+  có thể xem trước và vẽ lại tư thế này. Có nút **Sửa / Đổi tên**, **Nhân bản**, **Xoá** và **Thùng rác** để khôi phục 1 chạm.
+- **Xem tổng hợp** (`/viewer`): xem từng animation to (tự căn tâm với vật phẩm, căn chạm đất với nhân vật), đổi nhanh trang bị cầm tay,
+  **chỉnh nhanh FPS & bỏ frame lỗi/trùng** (lưu đè hoặc khôi phục gốc), tua frame, bóng frame trước, đường chân;
+  chế độ **Chuỗi** hỗ trợ **kéo thả sắp xếp thứ tự** phát nối các animation; **Sân thử** điều khiển nhân vật bằng phím
   (←/→ đi, Shift chạy, W nhảy, J tấn công, K phép, H bị đánh, L gục).
 - **Thiết lập** (`/`): kiểm tra máy, báo thiếu, cài bổ sung.
+
+## Animation được lưu ở đâu?
+
+- **Trên máy cá nhân:** nằm trong thư mục dự án tại `data/library/<tên_nhân_vật>/`:
+  - `source.png` & `character.json`: ảnh gốc và thông tin nhân vật/vật phẩm.
+  - `poses/`: các ảnh tư thế bắt đầu (theo góc nhìn, vật phẩm cầm và kiểu cầm).
+  - `results/<mã_job>/`: kết quả từng lượt tạo đã hậu kỳ (`sheet.png`, `sheet.json`, `preview.gif`, `f00.png`…).
+  - `data/trash/`: thùng rác lưu tạm nhân vật/vật phẩm đã xoá kèm danh sách animation để khôi phục khi cần.
+  - `<ComfyUI>/output/sprite_studio/<tên_nhân_vật>/`: bản xuất thô ban đầu từ ComfyUI.
+- **Trên Google Colab:** thư mục `data` được nối thẳng tới **`MyDrive/SpriteStudio/data/library/<tên_nhân_vật>/results/`** trên Google Drive của bạn.
 
 ## Chạy
 

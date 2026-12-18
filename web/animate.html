@@ -16,45 +16,102 @@
 <div class="layout">
   <aside>
     <section class="panel">
-      <h2>Nhân vật / vật phẩm</h2>
-      <div class="row"><select id="char-select"></select>
-        <button id="char-del" type="button" hidden title="Xoá nhân vật này cùng mọi animation của nó">Xoá</button></div>
+      <div class="sec-head">
+        <h2>Nhân vật / vật phẩm</h2>
+        <button id="trash-toggle" type="button" class="small" hidden title="Xem và khôi phục nhân vật/vật phẩm đã xoá">Thùng rác</button>
+      </div>
+      <div class="row">
+        <select id="char-select"></select>
+        <button id="char-edit" type="button" class="small" hidden title="Đổi tên, sửa mô tả, phong cách hoặc thay ảnh gốc">Sửa</button>
+        <button id="char-dup" type="button" class="small" hidden title="Nhân bản ảnh gốc và tư thế sang mục mới">Nhân bản</button>
+        <button id="char-del" type="button" class="small danger" hidden title="Xoá mục này cùng mọi animation của nó (chuyển vào thùng rác)">Xoá</button>
+      </div>
+
+      <div id="trash-box" class="trash-box" hidden>
+        <div class="pose-head"><b>Thùng rác (data/trash)</b><button type="button" id="trash-close" class="small">Đóng</button></div>
+        <p class="sub">Khôi phục lại nhân vật/vật phẩm cùng toàn bộ animation cũ, hoặc xoá vĩnh viễn.</p>
+        <ul id="trash-list" class="trash-list"></ul>
+      </div>
+
       <form id="char-form" hidden>
-        <label>Loại<select name="kind"><option value="character">Nhân vật</option><option value="item">Vật phẩm (kiếm, rương, đồng xu...)</option></select></label>
-        <label>Tên<input name="name" required placeholder="Hiệp sĩ xanh"></label>
-        <label>Ảnh (PNG nền trong hoặc nền trơn)
+        <label>Loại
+          <select name="kind" id="kind-in">
+            <option value="character">Nhân vật</option>
+            <option value="item">Vật phẩm (kiếm, trượng, khiên, rương, xu...)</option>
+          </select>
+        </label>
+        <label>Tên<input name="name" id="name-in" required placeholder="Hiệp sĩ xanh"></label>
+        <label><span id="img-label">Ảnh (PNG nền trong hoặc nền trơn)</span>
           <input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label>
         <img id="char-preview" class="src" alt="" hidden>
-        <label>Mô tả ngắn (tiếng Anh cho kết quả tốt nhất)
-          <input name="subject" id="subject-in" placeholder="a knight in blue armor with a sword"></label>
-        <div class="row"><button type="button" class="tr-btn" data-target="#subject-in">Dịch sang tiếng Anh</button><span class="sub tr-note"></span></div>
+        <label>Mô tả ngắn (tiếng Anh cho kết quả tốt nhất; có thể gõ tiếng Việt)
+          <input name="subject" id="subject-in" placeholder="a knight in blue armor"></label>
+        <div class="tr-bar">
+          <button type="button" class="small tr-btn" data-target="#subject-in" data-mode="subject">Dịch sang tiếng Anh</button>
+          <button type="button" class="small tr-undo" data-target="#subject-in" hidden>Hoàn tác gốc</button>
+          <span class="sub tr-note"></span>
+        </div>
         <label>Phong cách
-          <select name="style"><option value="pixel">Pixel art</option><option value="hd">HD vẽ tay</option></select></label>
-        <div class="row"><button class="primary" type="submit">Lưu nhân vật</button><button type="button" id="char-cancel">Huỷ</button></div>
+          <select name="style" id="style-in"><option value="pixel">Pixel art</option><option value="hd">HD vẽ tay</option></select></label>
+        <div class="row">
+          <button class="primary" id="char-save" type="submit">Lưu nhân vật</button>
+          <button type="button" id="char-cancel">Huỷ</button>
+        </div>
         <p id="char-error" class="error"></p>
       </form>
       <div id="char-info"></div>
     </section>
 
     <section class="panel" id="gen-panel" hidden>
-      <h2>Hành động</h2>
+      <div class="sec-head">
+        <h2>Hành động</h2>
+        <button type="button" id="more-actions" class="link-btn" hidden>+ Hiệu ứng</button>
+      </div>
       <div id="actions" class="chips"></div>
-      <label id="custom-wrap" hidden>Mô tả chuyển động (tiếng Anh)
-        <textarea id="custom" rows="2" placeholder="swings a hammer overhead and smashes the ground (gõ tiếng Việt rồi bấm Dịch cũng được)"></textarea></label>
-      <div class="row" id="custom-tr" hidden><button type="button" class="tr-btn" data-target="#custom">Dịch sang tiếng Anh</button><span class="sub tr-note"></span></div>
+
+      <div class="motion-box">
+        <button type="button" id="motion-toggle" class="link-btn">+ Thêm mô tả / tinh chỉnh chuyển động (có dịch Việt → Anh)</button>
+        <div id="custom-wrap" hidden>
+          <label id="custom-label">Mô tả chuyển động (tiếng Anh hoặc gõ tiếng Việt)
+            <textarea id="custom" rows="2" placeholder="vd: nhảy lên xoay kiếm chém lửa xuống đất / swings a flaming sword overhead"></textarea>
+          </label>
+          <div class="tr-bar">
+            <button type="button" class="small tr-btn" data-target="#custom" data-mode="motion">Dịch sang tiếng Anh</button>
+            <button type="button" class="small tr-undo" data-target="#custom" hidden>Hoàn tác gốc</button>
+            <label class="inline auto-tr" title="Nếu bạn gõ tiếng Việt có dấu rồi bấm Tạo/Lưu, công cụ sẽ tự dịch sang tiếng Anh trước khi gửi">
+              <input type="checkbox" id="auto-tr" checked> Tự dịch tiếng Việt
+            </label>
+          </div>
+          <div class="sub tr-note" id="custom-tr-note"></div>
+        </div>
+      </div>
+
       <div class="grid2">
-        <label>Góc nhìn<select id="view"></select></label>
+        <label id="view-wrap">Góc nhìn<select id="view"></select></label>
         <label>Số bản mỗi hành động<select id="variants"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
         <label>Độ dài video<select id="frames"><option value="17">Ngắn (17)</option><option value="33" selected>Vừa (33)</option><option value="49">Dài (49)</option></select></label>
         <label>Seed (để trống = ngẫu nhiên)<input id="seed" type="number" min="0"></label>
         <label>Độ mượt<select id="smooth"><option value="normal">Tiêu chuẩn</option><option value="smooth" selected>Mượt (x2 frame)</option><option value="very_smooth">Rất mượt (x3 frame)</option></select></label>
         <label id="hd-wrap">Kích thước HD<select id="hd-size"><option>384</option><option selected>512</option><option>768</option></select></label>
       </div>
-      <label id="held-wrap">Cầm trên tay<select id="held"><option value="">Không cầm gì</option></select></label>
+
+      <div id="equip-box" class="equip-box">
+        <div class="equip-row">
+          <label id="held-wrap">Vật phẩm cầm trên tay
+            <select id="held"><option value="">Không cầm gì</option></select>
+          </label>
+          <img id="held-thumb" class="held-thumb" alt="" hidden>
+        </div>
+        <label id="grip-wrap" hidden>Kiểu cầm
+          <select id="grip"></select>
+        </label>
+        <p id="no-item-hint" class="sub" hidden>Chưa có vật phẩm nào trong thư viện. <button type="button" id="add-item-quick" class="link-btn">+ Thêm vật phẩm mới</button></p>
+      </div>
+
       <div class="pose-box" id="pose-box">
         <div class="pose-head"><b>Tư thế bắt đầu</b>
           <label class="inline"><input type="checkbox" id="use-source"> Dùng ảnh gốc</label></div>
-        <p class="sub">Animation bắt đầu từ ảnh này. Công cụ vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose).</p>
+        <p class="sub" id="pose-desc">Animation bắt đầu từ ảnh này. Công cụ vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose).</p>
         <div class="pose-stage" id="pose-stage"></div>
         <div class="pose-acts">
           <button id="pose-btn" type="button">Tạo tư thế</button>
@@ -71,14 +128,19 @@
     <div class="results-head">
       <h2 id="results-title">Kết quả</h2>
       <div class="row export" id="export" hidden>
+        <select id="held-filter" title="Lọc theo vật phẩm cầm trên tay để xem hoặc xuất Godot" hidden></select>
         <a id="viewer-link" class="btn" href="/viewer">Xem tổng hợp</a>
         <input id="res-dir" title="Đường dẫn trong dự án Godot">
-        <button id="godot">Xuất Godot (.tres)</button>
+        <button id="godot" title="Xuất Godot SpriteFrames (.tres) kèm sprite sheet">Xuất Godot (.tres)</button>
+        <button id="unity" title="Xuất Unity sprite sheet kèm file .png.meta cắt sẵn frame">Xuất Unity (.meta)</button>
+        <button id="atlas" title="Gộp mọi animation vào 1 ảnh atlas duy nhất kèm Aseprite JSON">Xuất Atlas gộp</button>
       </div>
     </div>
-    <p class="sub" id="results-hint">Chọn hoặc tạo một nhân vật để bắt đầu.</p>
+
+    <div id="store-box" class="store-box" hidden></div>
+
+    <p class="sub" id="results-hint">Chọn hoặc tạo một nhân vật / vật phẩm để bắt đầu.</p>
     <div id="groups"></div>
-    <p class="sub" id="store-info"></p>
   </main>
 </div>
 <script src="/static/animate.js"></script>
