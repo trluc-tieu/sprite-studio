@@ -31,15 +31,19 @@
       <label class="lbl" id="src-wrap">Ảnh đầu vào
         <select id="src"></select>
       </label>
-      <label class="chk" id="redo-wrap"><input type="checkbox" id="redo"> Vẽ lại dáng chữ A (bản đang có chưa ưng)</label>
+      <label class="lbl" id="views-wrap">Góc nhìn
+        <select id="views"></select>
+      </label>
+      <label class="chk" id="redo-wrap"><input type="checkbox" id="redo"> Vẽ lại ảnh dáng chuẩn (bản đang có chưa ưng)</label>
       <label class="lbl">Mô hình
         <select id="engine"></select>
       </label>
       <label class="lbl">Chất lượng
         <select id="quality"></select>
       </label>
-      <p class="sub" id="tip">Nhân vật: nên để AI vẽ lại dáng chữ A nhìn thẳng, tay không cầm gì. Tay tách khỏi người thì
-        sau này gắn xương mới đúng. Vũ khí tạo thành model riêng từ mục vật phẩm.</p>
+      <p class="sub" id="tip">Nhân vật: nên để AI vẽ lại dáng chữ T nhìn thẳng, tay không cầm gì. Tay và tay áo tách khỏi
+        người thì dựng 3D không bị dính và sau này gắn xương mới đúng. Vũ khí tạo thành model riêng từ mục vật phẩm.
+        Mặt rõ nét hơn ở mức chất lượng "Vừa".</p>
       <button id="go" class="primary" type="button">Tạo model 3D</button>
       <p id="go-msg" class="sub"></p>
     </section>
@@ -60,6 +64,8 @@
       <label class="chk"><input type="checkbox" id="wire"> Khung lưới</label>
       <label class="chk"><input type="checkbox" id="spin" checked> Tự xoay</label>
       <label class="chk"><input type="checkbox" id="grid" checked> Lưới nền</label>
+      <label class="chk" title="Hiện đúng màu texture, không đổ bóng"><input type="checkbox" id="unlit"> Màu gốc</label>
+      <label class="chk" title="Xem bản trước khi chỉnh màu theo ảnh"><input type="checkbox" id="raw"> Bản chưa chỉnh màu</label>
       <button id="reset-cam" type="button" class="small">Đặt lại góc nhìn</button>
       <a id="dl" class="btn small" hidden download>Tải file .glb</a>
     </div>

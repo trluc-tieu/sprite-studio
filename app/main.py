@@ -18,8 +18,8 @@ from . import config
 from .setup import detect, scan as scanner
 from .setup.installer import JobManager
 from .generate import export, model3d, workflows
-from .generate.jobs import (GenQueue, apose_path, edit_pose, pick_pose, pose_candidates_dir, pose_path,
-                            prev_pose_path, slugify)
+from .generate.jobs import (GenQueue, edit_pose, pick_pose, pose_candidates_dir, pose_path,
+                            pose3d_path, prev_pose_path, slugify)
 
 ROOT = Path(__file__).resolve().parent.parent
 app = FastAPI(title="Sprite Studio")
@@ -732,7 +732,7 @@ def api_gen_delete(job_id: str):
 
 @app.get("/api/gen/jobs/{job_id}/file/{name}")
 def api_gen_file(job_id: str, name: str):
-    if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|pose\.png|input\.png|model\.glb|c\d{1,2}\.png"
+    if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|pose\.png|input(_side|_back)?\.png|model(_raw)?\.glb|c\d{1,2}\.png"
                         r"|f\d{2,3}\.png)", name):
         raise HTTPException(404)
     j = _job(job_id)
@@ -841,6 +841,7 @@ def api_model3d_options():
     out = _model3d_limits()
     out.update(engines=[{"key": k, "label": v} for k, v in model3d.ENGINES.items()],
                sources=[{"key": k, "label": v} for k, v in model3d.SOURCES.items()],
+               viewsets=[{"key": k, "label": v} for k, v in model3d.VIEWSETS.items()],
                comfy_url=comfy_url())
     return out
 
@@ -848,9 +849,10 @@ def api_model3d_options():
 class Model3DIn(BaseModel):
     engine: str = "pixal3d"
     quality: str = "game"
-    src: str = "apose"
+    src: str = "tpose"
     redo_pose: bool = False
     seed: int | None = None
+    views: str = "front"
 
 
 @app.post("/api/characters/{slug}/model3d")
@@ -860,17 +862,28 @@ def api_model3d_submit(slug: str, body: Model3DIn):
     if q and not q["allowed"]:
         raise HTTPException(400, lim["message"] or f"Mức này cần từ {q['min_vram']} GB VRAM")
     try:
-        j = gen.submit_model3d(slugify(slug), body.engine, body.quality, body.src, body.redo_pose, body.seed)
+        j = gen.submit_model3d(slugify(slug), body.engine, body.quality, body.src, body.redo_pose, body.seed,
+                               body.views)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return j.to_dict()
 
 
-@app.get("/api/characters/{slug}/apose")
-def api_apose_image(slug: str):
-    f = apose_path(gen.lib.char_dir(slugify(slug)))
+@app.get("/api/characters/{slug}/pose3d")
+def api_pose3d_list(slug: str):
+    """Các ảnh dáng chuẩn đã vẽ để dựng 3D (chữ T/chữ A, mặt trước/bên/sau)."""
+    d = gen.lib.char_dir(slugify(slug))
+    return [{"pose": pose, "side": side} for pose in ("tpose", "apose", "source") for side in ("front", "side", "back")
+            if pose3d_path(d, pose, side).is_file()]
+
+
+@app.get("/api/characters/{slug}/pose3d/{pose}/{side}")
+def api_pose3d_image(slug: str, pose: str, side: str):
+    if pose not in ("tpose", "apose", "source") or side not in ("front", "side", "back"):
+        raise HTTPException(404)
+    f = pose3d_path(gen.lib.char_dir(slugify(slug)), pose, side)
     if not f.is_file():
-        raise HTTPException(404, "Chưa có ảnh dáng chữ A")
+        raise HTTPException(404, "Chưa có ảnh này")
     return FileResponse(f, headers={"Cache-Control": "no-store"})
 
 
