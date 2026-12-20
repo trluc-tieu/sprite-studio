@@ -153,7 +153,6 @@ async function loadOptions() {
   fillSelect($("#quality"), opts.qualities.map((q) => ({ key: q.key,
     label: q.allowed ? q.label : `${q.label} · cần ${q.min_vram} GB VRAM`, disabled: !q.allowed })), "game");
   fillSelect($("#src"), opts.sources, "tpose");
-  fillSelect($("#views"), opts.viewsets, "front");
   const notes = [];
   if (opts.message) notes.push(esc(opts.message));
   if (!opts.models_ready && opts.missing_models.length) {
@@ -209,12 +208,10 @@ async function pickChar(slug) {
 function syncForm() {
   const item = current?.kind === "item";
   $("#src-wrap").hidden = item;
-  $("#views-wrap").hidden = item || $("#engine").value !== "pixal3d";
-  $("#redo-wrap").hidden = item || ($("#src").value === "source" && $("#views").value === "front");
+  $("#redo-wrap").hidden = item || $("#src").value === "source";
 }
 
 const POSE_NAME = { tpose: "Chữ T", apose: "Chữ A", source: "Ảnh gốc" };
-const SIDE_NAME = { front: "trước", side: "bên", back: "sau" };
 
 async function renderSrc() {
   const s = encodeURIComponent(current.slug);
@@ -222,7 +219,7 @@ async function renderSrc() {
   if (current.kind !== "item") {
     const list = await api(`/api/characters/${s}/pose3d`).catch(() => []);
     html += list.map((p) => `<figure><img src="/api/characters/${s}/pose3d/${p.pose}/${p.side}?v=${imgVer}" alt="">
-      <figcaption>${esc(POSE_NAME[p.pose])} · ${esc(SIDE_NAME[p.side])}</figcaption></figure>`).join("");
+      <figcaption>Dáng ${esc(POSE_NAME[p.pose]).toLowerCase()}</figcaption></figure>`).join("");
   }
   $("#src-imgs").innerHTML = html;
 }
@@ -260,7 +257,7 @@ function renderJobs() {
     else acts.push(`<button class="small" data-act="del" data-id="${j.id}">Xoá</button>`);
     return `<li class="${j.id === shownJob ? "sel" : ""}">${thumb}<div>
       <div class="st"><b>${esc(st)}</b> · ${esc(engine[j.engine] || j.engine)} · ${esc(qual[j.quality] || j.quality)}</div>
-      <div class="sub">${when}${j.src && j.src !== "source" ? " · dáng " + esc(POSE_NAME[j.src] || j.src).toLowerCase() : ""}${j.views === "four" ? " · 4 góc" : ""}</div>
+      <div class="sub">${when}${j.src && j.src !== "source" ? " · dáng " + esc(POSE_NAME[j.src] || j.src).toLowerCase() : ""}</div>
       ${j.error ? `<div class="error sub">${esc(j.error)}</div>` : ""}
       <div class="acts">${acts.join("")}</div></div></li>`;
   }).join("");
@@ -284,7 +281,7 @@ $("#jobs").addEventListener("click", async (e) => {
 });
 
 $("#char-select").addEventListener("change", (e) => pickChar(e.target.value));
-["#src", "#views", "#engine"].forEach((id) => $(id).addEventListener("change", syncForm));
+["#src", "#engine"].forEach((id) => $(id).addEventListener("change", syncForm));
 
 $("#go").addEventListener("click", async () => {
   if (!current) return;
@@ -295,7 +292,7 @@ $("#go").addEventListener("click", async () => {
     await api(`/api/characters/${encodeURIComponent(current.slug)}/model3d`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ engine: $("#engine").value, quality: $("#quality").value, src: $("#src").value,
-        redo_pose: $("#redo").checked, views: $("#views").value }),
+        redo_pose: $("#redo").checked }),
     });
     $("#redo").checked = false;
     $("#go-msg").textContent = "Đã xếp hàng. Mỗi model mất vài phút, xong sẽ tự hiện bên phải.";

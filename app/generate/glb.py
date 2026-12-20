@@ -147,3 +147,72 @@ def recolor(data: bytes, ref_png: bytes, strength: float = 0.85) -> bytes:
         return data
     binary = replace_views(gltf, binary, new)
     return write(gltf, binary)
+
+
+_COMPONENTS = {5126: (np.float32, 4)}
+_SIZES = {"VEC3": 3, "VEC4": 4}
+
+
+def _accessor_array(gltf: dict, binary: bytes, idx: int) -> tuple[np.ndarray, int, int]:
+    """(mảng float32 N x k, bufferView, byteOffset trong view) của một accessor float VEC3/VEC4."""
+    acc = gltf["accessors"][idx]
+    if acc.get("componentType") != 5126 or acc.get("type") not in _SIZES or acc.get("sparse"):
+        raise ValueError("Accessor không phải float VEC3/VEC4")
+    k = _SIZES[acc["type"]]
+    bv = gltf["bufferViews"][acc["bufferView"]]
+    stride = bv.get("byteStride") or 4 * k
+    if stride != 4 * k:
+        raise ValueError("Dữ liệu đỉnh xen kẽ (stride) chưa hỗ trợ")
+    start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    arr = np.frombuffer(binary, np.float32, acc["count"] * k, start).reshape(-1, k).copy()
+    return arr, acc["bufferView"], acc.get("byteOffset", 0)
+
+
+def lean_angles(v: np.ndarray) -> tuple[float, float]:
+    """Độ ngả (độ) của nhân vật đứng theo trục Y: (ngả trước/sau quanh X, ngả trái/phải quanh Z).
+    Lấy đường nối tâm bàn chân (8% thấp nhất) với tâm đầu (25% cao nhất)."""
+    y = v[:, 1]
+    lo, hi = y.min(), y.max()
+    h = hi - lo
+    feet = v[y < lo + 0.08 * h].mean(0)
+    head = v[y > hi - 0.25 * h].mean(0)
+    d = head - feet
+    return float(np.degrees(np.arctan2(d[2], d[1]))), float(np.degrees(np.arctan2(d[0], d[1])))
+
+
+def upright(data: bytes, min_deg: float = 2.0, max_deg: float = 35.0) -> tuple[bytes, float, float]:
+    """Dựng thẳng nhân vật bị ngả người (Pixal3D dựng theo góc camera của ảnh): xoay mọi đỉnh, pháp tuyến,
+    tiếp tuyến quanh tâm bàn chân. Trả về (glb mới, độ ngả trước/sau, độ ngả trái/phải) trước khi sửa."""
+    gltf, binary = read(data)
+    prims = [p for m in gltf.get("meshes", []) for p in m.get("primitives", [])]
+    pos_ids = sorted({p["attributes"]["POSITION"] for p in prims if "POSITION" in p.get("attributes", {})})
+    if not pos_ids:
+        return data, 0.0, 0.0
+    allv = np.concatenate([_accessor_array(gltf, binary, i)[0] for i in pos_ids])
+    fwd, side = lean_angles(allv)
+    if max(abs(fwd), abs(side)) < min_deg or max(abs(fwd), abs(side)) > max_deg:
+        return data, fwd, side
+    ax, az = np.radians(-fwd), np.radians(side)
+    rx = np.array([[1, 0, 0], [0, np.cos(ax), -np.sin(ax)], [0, np.sin(ax), np.cos(ax)]])
+    rz = np.array([[np.cos(az), -np.sin(az), 0], [np.sin(az), np.cos(az), 0], [0, 0, 1]])
+    rot = (rz @ rx).astype(np.float32)
+    y = allv[:, 1]
+    pivot = allv[y < y.min() + 0.08 * (y.max() - y.min())].mean(0)
+    buf = bytearray(binary)
+    done = set()
+    for p in prims:
+        for key in ("POSITION", "NORMAL", "TANGENT"):
+            idx = p.get("attributes", {}).get(key)
+            if idx is None or idx in done:
+                continue
+            done.add(idx)
+            arr, view, off = _accessor_array(gltf, binary, idx)
+            xyz = arr[:, :3]
+            arr[:, :3] = (xyz - pivot) @ rot.T + pivot if key == "POSITION" else xyz @ rot.T
+            start = gltf["bufferViews"][view].get("byteOffset", 0) + off
+            buf[start: start + arr.nbytes] = arr.astype(np.float32).tobytes()
+            if key == "POSITION":
+                acc = gltf["accessors"][idx]
+                acc["min"] = arr[:, :3].min(0).tolist()
+                acc["max"] = arr[:, :3].max(0).tolist()
+    return write(gltf, bytes(buf)), fwd, side

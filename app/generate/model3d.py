@@ -32,16 +32,11 @@ SOURCES = {
     "source": "Ảnh gốc",
 }
 
-# Góc nhìn đưa vào Pixal3D. Thêm mặt bên/sau (AI vẽ) giúp lưng, hông, tóc sau đúng hơn nhưng lâu hơn.
-VIEWSETS = {
-    "front": "Chỉ mặt trước",
-    "four": "Thêm mặt bên và mặt sau (AI vẽ thêm 2 ảnh, lâu hơn)",
-}
-# Pixal3D nhiều góc: camera xoay quanh vật, ngang tầm mắt; tranh vẽ gần như nhìn thẳng (ít phối cảnh) nên FOV nhỏ.
-# Nhờ camera ngang tầm mắt, model ra đứng thẳng (một ảnh + MoGe ước FOV phối cảnh làm nhân vật bị nghiêng).
-MULTIVIEW_FOV = 20.0
+# Pixal3D dựng từ một ảnh mặt trước (MoGe-2 ước góc camera) cho mặt và trang phục bám sát ảnh nhất.
+# Đã thử thêm mặt bên/sau do AI vẽ: AI vẽ tay và dáng không khớp mặt trước nên model hỏng (mảng dẹt, mặt méo).
+# Model một ảnh hay bị ngả người theo góc camera: sau khi dựng, glb.upright() dựng thẳng lại.
 # mức kéo màu texture về giống ảnh gốc (0 = giữ nguyên, 1 = khớp hẳn)
-COLOR_MATCH = 0.75
+COLOR_MATCH = 0.6
 
 # tên file theo mẫu gốc của ComfyUI; máy đặt tên khác thì tự tìm theo từ khoá trong danh sách ComfyUI báo về
 FILES = {
@@ -50,12 +45,16 @@ FILES = {
     "shape_vae": ("VAELoader", "vae_name", "trellis_2_shape_vae_bf16.safetensors", ("shape_vae",)),
     "texture_vae": ("VAELoader", "vae_name", "trellis_2_texture_vae_bf16.safetensors", ("texture_vae",)),
     "dino": ("CLIPVisionLoader", "clip_name", "dino_v3_L_naf_fp32.safetensors", ("dino_v3", "dinov3")),
+    "moge": ("LoadMoGeModel", "model_name", "moge_2_vitl_normal_fp16.safetensors", ("moge_2", "moge2", "moge")),
     "birefnet": ("LoadBackgroundRemovalModel", "bg_removal_name", "birefnet.safetensors", ("birefnet",)),
 }
 
 
 def needed_files(engine: str) -> list[str]:
-    return [engine, "shape_vae", "texture_vae", "dino", "birefnet"]
+    keys = [engine, "shape_vae", "texture_vae", "dino", "birefnet"]
+    if engine == "pixal3d":
+        keys.append("moge")
+    return keys
 
 
 def pick_files(engine: str, options: dict[str, list[str]]) -> tuple[dict[str, str], list[str]]:
@@ -107,9 +106,8 @@ def prepare_image(png: bytes, style: str, size: int = 1024) -> bytes:
 
 
 def build(*, image: str, engine: str, quality: str, seed: int, prefix: str, files: dict[str, str],
-          views: dict[str, str] | None = None, matte: bool = False) -> dict:
+          matte: bool = False) -> dict:
     """Workflow dạng API cho ComfyUI: ảnh -> tách nền -> dựng khối -> phóng to -> texture -> lưới nhẹ -> .glb
-    views: ảnh thêm cho Pixal3D theo góc {"left"|"back"|"right": tên file đã tải lên}.
     matte: bỏ bản đồ kim loại/độ nhám (vải, da không bóng kim loại: màu không bị xám bệch)."""
     if engine not in ENGINES:
         raise ValueError("Engine 3D không hợp lệ")
@@ -135,19 +133,15 @@ def build(*, image: str, engine: str, quality: str, seed: int, prefix: str, file
         "16": {"class_type": "VAELoader", "inputs": {"vae_name": files["shape_vae"]}},
         "17": {"class_type": "VAELoader", "inputs": {"vae_name": files["texture_vae"]}},
     }
-    if engine == "pixal3d":   # camera vòng quanh ngang tầm mắt: model đứng thẳng, mặt trước hướng ra trước
-        cond = {"clip_vision_model": ["5", 0], "fov": MULTIVIEW_FOV, "front": ["4", 0]}
-        for i, (side, name) in enumerate(sorted((views or {}).items())):
-            if side not in ("left", "back", "right"):
-                raise ValueError("Góc nhìn không hợp lệ")
-            a, b, c = f"v{i}_load", f"v{i}_mask", f"v{i}_crop"
-            g[a] = {"class_type": "LoadImage", "inputs": {"image": name}}
-            g[b] = {"class_type": "RemoveBackground", "inputs": {"bg_removal_model": ["2", 0], "image": [a, 0]}}
-            g[c] = {"class_type": "ImageCropToMask", "inputs": {
-                "images": [a, 0], "masks": [b, 0], "width": 1024, "height": 1024, "pad_factor": 1.1,
-                "grow_mask": 0, "background": "#000000"}}
-            cond[side] = [c, 0]
-        g["7"] = {"class_type": "Pixal3DMultiViewConditioning", "inputs": cond}
+    if engine == "pixal3d":   # Pixal3D cần góc nhìn camera: MoGe-2 ước lượng từ ảnh
+        g["8"] = {"class_type": "LoadMoGeModel", "inputs": {"model_name": files["moge"]}}
+        g["9"] = {"class_type": "MoGeInference", "inputs": {
+            "moge_model": ["8", 0], "image": ["4", 0], "resolution_level": 9, "fov_x_degrees": 0.0,
+            "batch_size": 4, "force_projection": True, "apply_mask": True, "refine_steps": 3}}
+        g["10"] = {"class_type": "MoGeGeometryToFOV", "inputs": {
+            "moge_geometry": ["9", 0], "axis": "horizontal", "unit": "degrees"}}
+        g["7"] = {"class_type": "Pixal3DConditioning", "inputs": {
+            "clip_vision_model": ["5", 0], "image": ["4", 0], "camera_angle_x": ["10", 0]}}
     else:
         g["7"] = {"class_type": "Trellis2Conditioning", "inputs": {"clip_vision_model": ["5", 0], "image": ["4", 0]}}
     g.update({
@@ -236,18 +230,11 @@ _ARMS = {
 }
 
 
-def pose3d_prompt(pose: str, side: str, style: str, backdrop: str = "gray") -> str:
-    """Ảnh tham chiếu để dựng 3D gắn xương: thẳng người, tay tách thân, tay không; side = front | side | back."""
+def pose3d_prompt(pose: str, style: str, backdrop: str = "gray") -> str:
+    """Ảnh tham chiếu để dựng 3D gắn xương: thẳng người, tay tách thân, tay không (chỉ mặt trước)."""
     art = "pixel art style, same outline" if style == "pixel" else "hand-painted art style"
     keep = (f"Keep exactly the same character design, outfit, colors, proportions and {art}. Full body from head to "
             f"feet, centered, orthographic, no perspective, plain solid {backdrop} background, no ground shadow.")
-    if side == "front":
-        return ("Redraw the character in image 1 as a clean 3D modeling reference sheet: front view facing the viewer, "
-                f"{_ARMS[pose]}, spine straight and not leaning, legs straight and slightly apart with a gap between "
-                "them, hands open and empty, holding nothing, no weapon, no shield. " + keep)
-    if side == "side":
-        return ("Redraw the character in image 1 from the side: exact profile view, the character faces to the right "
-                "of the picture, same pose and same height as image 1, standing perfectly upright, hands empty. "
-                + keep)
-    return ("Redraw the character in image 1 from behind: exact back view, we see the back of the head, hair and "
-            "outfit, same pose and same height as image 1, standing perfectly upright, hands empty. " + keep)
+    return ("Redraw the character in image 1 as a clean 3D modeling reference sheet: front view facing the viewer, "
+            f"{_ARMS[pose]}, spine straight and not leaning, legs straight and slightly apart with a gap between "
+            "them, hands open and empty, holding nothing, no weapon, no shield. " + keep)
