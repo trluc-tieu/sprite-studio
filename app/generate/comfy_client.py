@@ -72,6 +72,28 @@ class ComfyClient:
     def delete_from_queue(self, prompt_id: str) -> None:
         self.http.post(f"{self.url}/queue", json={"delete": [prompt_id]})
 
+    def model_options(self, classes: list[str]) -> dict[str, list[str]]:
+        """Danh sách file mô hình ComfyUI thấy cho từng node nạp mô hình (ô chọn đầu tiên của node).
+        Node không hỏi được thì bỏ qua (để mặc định)."""
+        out: dict[str, list[str]] = {}
+        for cls in dict.fromkeys(classes):
+            try:
+                r = self.http.get(f"{self.url}/object_info/{cls}")
+                r.raise_for_status()
+                req = r.json()[cls]["input"]["required"]
+            except Exception:
+                continue
+            for spec in req.values():
+                if not isinstance(spec, (list, tuple)) or not spec:
+                    continue
+                if isinstance(spec[0], list):                      # kiểu cũ: [[lựa chọn...], {...}]
+                    out[cls] = [str(x) for x in spec[0]]
+                    break
+                if spec[0] == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict):   # kiểu mới
+                    out[cls] = [str(x) for x in spec[1].get("options", [])]
+                    break
+        return out
+
     def view(self, filename: str, subfolder: str = "", kind: str = "output") -> bytes:
         r = self.http.get(f"{self.url}/view", params={"filename": filename, "subfolder": subfolder, "type": kind},
                           timeout=120)

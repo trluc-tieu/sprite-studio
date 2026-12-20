@@ -244,3 +244,45 @@ groups:
         file: sam3.1_multiplex_fp16.safetensors
         url: "{hf}/Comfy-Org/sam3.1/resolve/main/checkpoints/sam3.1_multiplex_fp16.safetensors"
         size_gb: 1.7
+
+  - id: model3d
+    name: "Model 3D từ ảnh (Pixal3D, TRELLIS.2) để gắn xương, đổi vũ khí"
+    required: false
+    models:
+      - id: pixal3d
+        name: Pixal3D (int8)
+        folder: diffusion_models
+        file: pixal3d_int8_convrot.safetensors
+        url: "{hf}/Comfy-Org/Pixal3D/resolve/main/diffusion_models/pixal3d_int8_convrot.safetensors"
+        size_gb: 5.2
+      - id: trellis2
+        name: TRELLIS.2 (int8)
+        folder: diffusion_models
+        file: trellis_2_int8_convrot.safetensors
+        url: "{hf}/Comfy-Org/TRELLIS.2/resolve/main/diffusion_models/trellis_2_int8_convrot.safetensors"
+        size_gb: 4.9
+      - id: trellis2_shape_vae
+        name: VAE hình dạng (TRELLIS.2)
+        folder: vae
+        file: trellis_2_shape_vae_bf16.safetensors
+        url: "{hf}/Comfy-Org/Pixal3D/resolve/main/vae/trellis_2_shape_vae_bf16.safetensors"
+        size_gb: 1.02
+      - id: trellis2_texture_vae
+        name: VAE màu (TRELLIS.2)
+        folder: vae
+        file: trellis_2_texture_vae_bf16.safetensors
+        url: "{hf}/Comfy-Org/Pixal3D/resolve/main/vae/trellis_2_texture_vae_bf16.safetensors"
+        size_gb: 0.9
+      - id: dino_v3
+        name: DINOv3 ViT-L (đọc ảnh cho model 3D)
+        folder: clip_vision
+        file: dino_v3_L_naf_fp32.safetensors
+        url: "{hf}/Comfy-Org/Pixal3D/resolve/main/clip_vision/dino_v3_L_naf_fp32.safetensors"
+        size_gb: 1.13
+        alternatives: [dino_v3_vit_l.safetensors]
+      - id: moge2_3d
+        name: MoGe-2 (ước lượng góc camera cho Pixal3D)
+        folder: geometry_estimation
+        file: moge_2_vitl_normal_fp16.safetensors
+        url: "{hf}/Comfy-Org/MoGe/resolve/main/geometry_estimation/moge_2_vitl_normal_fp16.safetensors"
+        size_gb: 0.66

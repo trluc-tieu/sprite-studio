@@ -231,11 +231,13 @@ class JobManager:
                 if not n["installed"]:
                     nd = next(x for x in manifest["nodes"] if x["id"] == n["id"])
                     plan.append((Step(n["id"], f"Cài node {n['name']}", "node"), nd))
+            planned: set[tuple[str, str]] = set()   # cùng một file có trong hai nhóm thì chỉ tải một lần
             for g in report["groups"]:
                 if not g["active"]:
                     continue
                 for m in g["models"]:
-                    if not m["found"]:
+                    if not m["found"] and (m["folder"], m["file"]) not in planned:
+                        planned.add((m["folder"], m["file"]))
                         st = Step(m["id"], f"Tải {m['name']} ({m['size_gb']} GB)", "model",
                                   total_bytes=int(m["size_gb"] * 1024**3))
                         plan.append((st, m))

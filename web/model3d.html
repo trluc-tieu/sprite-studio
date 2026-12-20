@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprite Studio · Model 3D</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/model3d.css">
+<script type="importmap">
+{ "imports": { "three": "/static/vendor/three/build/three.module.min.js",
+               "three/addons/": "/static/vendor/three/examples/jsm/" } }
+</script>
+</head>
+<body>
+<header>
+  <h1>Sprite Studio</h1>
+  <nav><a href="/animate">Tạo animation</a><a class="active" href="/model3d">Model 3D</a><a href="/">Thiết lập</a></nav>
+  <span id="comfy-state" class="pill"></span>
+</header>
+<div class="m3-layout">
+  <aside>
+    <section class="panel">
+      <h2>Nhân vật / vật phẩm</h2>
+      <select id="char-select"></select>
+      <div id="src-imgs" class="src-imgs"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Tạo model 3D</h2>
+      <div id="limit-note" class="note" hidden></div>
+      <label class="lbl" id="src-wrap">Ảnh đầu vào
+        <select id="src"></select>
+      </label>
+      <label class="chk" id="redo-wrap"><input type="checkbox" id="redo"> Vẽ lại dáng chữ A (bản đang có chưa ưng)</label>
+      <label class="lbl">Mô hình
+        <select id="engine"></select>
+      </label>
+      <label class="lbl">Chất lượng
+        <select id="quality"></select>
+      </label>
+      <p class="sub" id="tip">Nhân vật: nên để AI vẽ lại dáng chữ A nhìn thẳng, tay không cầm gì. Tay tách khỏi người thì
+        sau này gắn xương mới đúng. Vũ khí tạo thành model riêng từ mục vật phẩm.</p>
+      <button id="go" class="primary" type="button">Tạo model 3D</button>
+      <p id="go-msg" class="sub"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Các bản đã tạo</h2>
+      <ul id="jobs" class="m3-jobs"></ul>
+    </section>
+  </aside>
+
+  <main class="m3-main">
+    <div class="m3-view-wrap">
+      <canvas id="view"></canvas>
+      <div id="view-empty" class="m3-empty">Chọn một bản đã tạo để xem model 3D</div>
+      <div id="view-info" class="m3-info" hidden></div>
+    </div>
+    <div class="m3-tools">
+      <label class="chk"><input type="checkbox" id="wire"> Khung lưới</label>
+      <label class="chk"><input type="checkbox" id="spin" checked> Tự xoay</label>
+      <label class="chk"><input type="checkbox" id="grid" checked> Lưới nền</label>
+      <button id="reset-cam" type="button" class="small">Đặt lại góc nhìn</button>
+      <a id="dl" class="btn small" hidden download>Tải file .glb</a>
+    </div>
+    <p class="sub">Kéo chuột trái để xoay, chuột phải để dời, lăn chuột để phóng to. File .glb mở được trong Godot, Blender, Mixamo.</p>
+  </main>
+</div>
+<script type="module" src="/static/model3d.js"></script>
+</body>
+</html>

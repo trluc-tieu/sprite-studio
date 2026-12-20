@@ -1,0 +1,291 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const STATUS = { queued: "Đang chờ", submitting: "Chuẩn bị ảnh", waiting: "Trong hàng đợi ComfyUI", running: "Đang dựng 3D",
+  saving: "Đang lưu", done: "Xong", error: "Lỗi", cancelled: "Đã huỷ" };
+const ACTIVE = ["queued", "submitting", "waiting", "running", "saving"];
+
+let opts = null, chars = [], current = null, jobs = [], shownJob = null, timer = null, imgVer = Date.now();
+
+async function api(path, reqOpts = {}) {
+  const r = await fetch(path, reqOpts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+
+// ---------------- khung xem 3D ----------------
+const canvas = $("#view");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(35, 4 / 3, 0.01, 100);
+camera.position.set(0, 1, 3);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+sun.position.set(2, 4, 3);
+scene.add(sun);
+const back = new THREE.DirectionalLight(0xaabbff, 0.6);
+back.position.set(-3, 2, -3);
+scene.add(back);
+const grid = new THREE.GridHelper(4, 20, 0x667085, 0x3a4050);
+scene.add(grid);
+let model = null, home = null;
+
+function resize() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(canvas);
+
+function frame() {
+  if (model && $("#spin").checked) model.rotation.y += 0.006;
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+function fitCamera() {
+  if (!home) return;
+  camera.position.copy(home.pos);
+  controls.target.copy(home.target);
+  controls.update();
+}
+
+function setWire(on) {
+  model?.traverse((o) => { if (o.isMesh) [].concat(o.material).forEach((m) => { m.wireframe = on; }); });
+}
+
+async function showModel(j) {
+  shownJob = j.id;
+  renderJobs();
+  $("#view-empty").hidden = false;
+  $("#view-empty").textContent = "Đang tải model…";
+  const url = `/api/gen/jobs/${j.id}/file/model.glb`;
+  try {
+    const gltf = await new GLTFLoader().loadAsync(url);
+    if (shownJob !== j.id) return;
+    if (model) scene.remove(model);
+    const root = new THREE.Group();
+    const obj = gltf.scene;
+    // đặt model đứng trên mặt lưới, cao 1,8 đơn vị (cỡ người), tâm ở giữa
+    const box = new THREE.Box3().setFromObject(obj);
+    const size = box.getSize(new THREE.Vector3());
+    const s = 1.8 / Math.max(size.y, size.x, size.z, 1e-6);
+    obj.scale.setScalar(s);
+    const b2 = new THREE.Box3().setFromObject(obj);
+    const c = b2.getCenter(new THREE.Vector3());
+    obj.position.sub(new THREE.Vector3(c.x, b2.min.y, c.z));
+    root.add(obj);
+    scene.add(root);
+    model = root;
+    setWire($("#wire").checked);
+    let tris = 0, verts = 0;
+    obj.traverse((o) => {
+      if (o.isMesh && o.geometry) {
+        const g = o.geometry;
+        verts += g.attributes.position?.count || 0;
+        tris += g.index ? g.index.count / 3 : (g.attributes.position?.count || 0) / 3;
+      }
+    });
+    const h = b2.max.y - b2.min.y;
+    home = { pos: new THREE.Vector3(0, h * 0.6, h * 2.2), target: new THREE.Vector3(0, h * 0.5, 0) };
+    fitCamera();
+    $("#view-empty").hidden = true;
+    const mb = (j.outputs.bytes || 0) / 1048576;
+    $("#view-info").hidden = false;
+    $("#view-info").textContent = `${Math.round(tris).toLocaleString("vi-VN")} mặt · ${verts.toLocaleString("vi-VN")} đỉnh · ${mb.toFixed(1)} MB`;
+    const dl = $("#dl");
+    dl.hidden = false;
+    dl.href = url;
+    dl.download = `${j.character}_3d_${j.id}.glb`;
+  } catch (e) {
+    $("#view-empty").textContent = "Không mở được model: " + e.message;
+  }
+}
+
+$("#wire").addEventListener("change", (e) => setWire(e.target.checked));
+$("#grid").addEventListener("change", (e) => { grid.visible = e.target.checked; });
+$("#reset-cam").addEventListener("click", () => { if (model) model.rotation.y = 0; fitCamera(); });
+
+// ---------------- dữ liệu ----------------
+function fillSelect(sel, items, value) {
+  sel.innerHTML = items.map((it) =>
+    `<option value="${esc(it.key)}" ${it.disabled ? "disabled" : ""}>${esc(it.label)}</option>`).join("");
+  const ok = items.find((it) => it.key === value && !it.disabled) || items.find((it) => !it.disabled) || items[0];
+  if (ok) sel.value = ok.key;
+}
+
+async function loadOptions() {
+  opts = await api("/api/model3d/options");
+  const st = $("#comfy-state");
+  st.textContent = opts.comfy_url ? `ComfyUI đang chạy · ${opts.gpu || "GPU"} ${opts.vram} GB` : "ComfyUI chưa chạy";
+  st.className = "pill" + (opts.comfy_url ? " ok" : "");
+  fillSelect($("#engine"), opts.engines, "pixal3d");
+  fillSelect($("#quality"), opts.qualities.map((q) => ({ key: q.key,
+    label: q.allowed ? q.label : `${q.label} · cần ${q.min_vram} GB VRAM`, disabled: !q.allowed })), "game");
+  fillSelect($("#src"), opts.sources, "apose");
+  const notes = [];
+  if (opts.message) notes.push(esc(opts.message));
+  if (!opts.models_ready && opts.missing_models.length) {
+    notes.push(`Còn thiếu mô hình: ${opts.missing_models.map(esc).join(", ")}. Vào <a href="/">Thiết lập</a>, chọn nhóm “Model 3D” rồi bấm cài.`);
+  }
+  const box = $("#limit-note");
+  box.hidden = !notes.length;
+  box.className = "note" + (opts.blocked ? " bad" : "");
+  box.innerHTML = notes.join("<br>");
+  $("#go").disabled = opts.blocked;
+}
+
+async function loadChars() {
+  chars = await api("/api/characters");
+  const sel = $("#char-select");
+  if (!chars.length) {
+    sel.innerHTML = `<option>Chưa có nhân vật: thêm ở trang Tạo animation</option>`;
+    sel.disabled = true;
+    $("#go").disabled = true;
+    return;
+  }
+  const want = new URLSearchParams(location.search).get("c") || localStorage.getItem("m3char");
+  sel.innerHTML = ["character", "item"].map((kind) => {
+    const list = chars.filter((c) => (c.kind || "character") === kind);
+    if (!list.length) return "";
+    return `<optgroup label="${kind === "item" ? "Vật phẩm" : "Nhân vật"}">` +
+      list.map((c) => `<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join("") + "</optgroup>";
+  }).join("");
+  if (want && chars.some((c) => c.slug === want)) sel.value = want;
+  await pickChar(sel.value);
+}
+
+async function pickChar(slug) {
+  current = chars.find((c) => c.slug === slug) || null;
+  if (!current) return;
+  localStorage.setItem("m3char", slug);
+  const item = current.kind === "item";
+  $("#src-wrap").hidden = item;
+  $("#redo-wrap").hidden = item || $("#src").value !== "apose";
+  shownJob = null;
+  await renderSrc();
+  await refreshJobs();
+  const done = jobs.find((j) => j.status === "done");
+  if (done) showModel(done);
+  else {
+    if (model) { scene.remove(model); model = null; }
+    $("#view-info").hidden = true;
+    $("#dl").hidden = true;
+    $("#view-empty").hidden = false;
+    $("#view-empty").textContent = "Chưa có model 3D cho mục này";
+  }
+}
+
+async function renderSrc() {
+  const s = current.slug;
+  let html = `<figure><img src="/api/characters/${encodeURIComponent(s)}/image?v=${imgVer}" alt=""><figcaption>Ảnh gốc</figcaption></figure>`;
+  if (current.kind !== "item") {
+    const r = await fetch(`/api/characters/${encodeURIComponent(s)}/apose?v=${imgVer}`).catch(() => null);
+    if (r && r.ok) {
+      html += `<figure><img src="/api/characters/${encodeURIComponent(s)}/apose?v=${imgVer}" alt=""><figcaption>Dáng chữ A</figcaption></figure>`;
+    }
+  }
+  $("#src-imgs").innerHTML = html;
+}
+
+async function refreshJobs() {
+  if (!current) return;
+  jobs = await api(`/api/gen/jobs?character=${encodeURIComponent(current.slug)}&kind=model3d`);
+  renderJobs();
+  const busy = jobs.some((j) => ACTIVE.includes(j.status));
+  clearTimeout(timer);
+  if (busy) timer = setTimeout(async () => {
+    const before = new Map(jobs.map((j) => [j.id, j.status]));
+    await refreshJobs().catch(() => {});
+    const fresh = jobs.find((j) => j.status === "done" && before.get(j.id) && before.get(j.id) !== "done");
+    if (fresh) { imgVer = Date.now(); renderSrc(); showModel(fresh); }
+  }, 3000);
+}
+
+function renderJobs() {
+  const ul = $("#jobs");
+  if (!jobs.length) { ul.innerHTML = `<li class="sub" style="display:block">Chưa có bản nào</li>`; return; }
+  const engine = Object.fromEntries((opts?.engines || []).map((e) => [e.key, e.label.split(" (")[0]]));
+  const qual = Object.fromEntries((opts?.qualities || []).map((q) => [q.key, q.label.split(" (")[0]]));
+  ul.innerHTML = jobs.map((j) => {
+    const thumb = j.outputs?.input ? `<img src="/api/gen/jobs/${j.id}/file/input.png" alt="">` : `<img alt="">`;
+    const when = new Date(j.created * 1000).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
+    const active = ACTIVE.includes(j.status);
+    let st = STATUS[j.status] || j.status;
+    if (j.status === "waiting" && j.position) st += ` (còn ${j.position} lượt trước)`;
+    if (active && j.started) st += ` · ${Math.round((Date.now() / 1000 - j.started) / 60)} phút`;
+    const acts = [];
+    if (j.status === "done") acts.push(`<button class="small" data-act="show" data-id="${j.id}">Xem</button>`,
+      `<a class="btn" href="/api/gen/jobs/${j.id}/file/model.glb" download="${esc(j.character)}_3d_${j.id}.glb">Tải .glb</a>`);
+    if (active) acts.push(`<button class="small" data-act="cancel" data-id="${j.id}">Huỷ</button>`);
+    else acts.push(`<button class="small" data-act="del" data-id="${j.id}">Xoá</button>`);
+    return `<li class="${j.id === shownJob ? "sel" : ""}">${thumb}<div>
+      <div class="st"><b>${esc(st)}</b> · ${esc(engine[j.engine] || j.engine)} · ${esc(qual[j.quality] || j.quality)}</div>
+      <div class="sub">${when}${j.src === "apose" ? " · dáng chữ A" : ""}</div>
+      ${j.error ? `<div class="error sub">${esc(j.error)}</div>` : ""}
+      <div class="acts">${acts.join("")}</div></div></li>`;
+  }).join("");
+}
+
+$("#jobs").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const j = jobs.find((x) => x.id === b.dataset.id);
+  if (!j) return;
+  try {
+    if (b.dataset.act === "show") showModel(j);
+    else if (b.dataset.act === "cancel") await api(`/api/gen/jobs/${j.id}/cancel`, { method: "POST" });
+    else if (b.dataset.act === "del") {
+      if (!confirm("Xoá bản model 3D này?")) return;
+      await api(`/api/gen/jobs/${j.id}`, { method: "DELETE" });
+      if (shownJob === j.id && model) { scene.remove(model); model = null; $("#view-info").hidden = true; $("#dl").hidden = true; }
+    }
+  } catch (err) { alert(err.message); }
+  refreshJobs();
+});
+
+$("#char-select").addEventListener("change", (e) => pickChar(e.target.value));
+$("#src").addEventListener("change", () => { $("#redo-wrap").hidden = current?.kind === "item" || $("#src").value !== "apose"; });
+
+$("#go").addEventListener("click", async () => {
+  if (!current) return;
+  const btn = $("#go");
+  btn.disabled = true;
+  $("#go-msg").textContent = "";
+  try {
+    await api(`/api/characters/${encodeURIComponent(current.slug)}/model3d`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine: $("#engine").value, quality: $("#quality").value, src: $("#src").value,
+        redo_pose: $("#redo").checked }),
+    });
+    $("#redo").checked = false;
+    $("#go-msg").textContent = "Đã xếp hàng. Mỗi model mất vài phút, xong sẽ tự hiện bên phải.";
+    await refreshJobs();
+  } catch (err) {
+    $("#go-msg").textContent = err.message;
+  } finally {
+    btn.disabled = !!opts?.blocked;
+  }
+});
+
+(async () => {
+  try {
+    await loadOptions();
+  } catch (e) {
+    $("#limit-note").hidden = false;
+    $("#limit-note").textContent = "Không đọc được cấu hình: " + e.message;
+  }
+  await loadChars();
+})();
