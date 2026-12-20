@@ -479,3 +479,20 @@ def test_rename_and_duplicate_character(tmp_path, monkeypatch):
     assert pose_path(q.lib.char_dir(dup["slug"]), "side view", "kiem_thanh").is_file()
 
 
+
+
+def test_pose_candidates_pick(tmp_path):
+    from app.generate.jobs import pick_pose, pose_candidates_dir, pose_path, prev_pose_path
+    d = pose_candidates_dir(tmp_path, "side view", "du", "right_hand")
+    d.mkdir(parents=True)
+    (d / "c0.png").write_bytes(b"a")
+    (d / "c1.png").write_bytes(b"b")
+    p = pose_path(tmp_path, "side view", "du", "right_hand")
+    p.write_bytes(b"a")
+    pick_pose(tmp_path, "side view", "du", "right_hand", "c1.png")
+    assert p.read_bytes() == b"b" and prev_pose_path(p).read_bytes() == b"a"
+    try:
+        pick_pose(tmp_path, "side view", "du", "right_hand", "../x.png")
+        raise AssertionError
+    except ValueError:
+        pass

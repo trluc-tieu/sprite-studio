@@ -648,8 +648,10 @@ function renderPose() {
   $("#pose-desc").textContent = held
     ? "Đang chọn vật phẩm cầm trên tay: công cụ sẽ ghép vật phẩm vào tay nhân vật ở đúng góc nhìn đã chọn."
     : "Animation bắt đầu từ ảnh này. Công cụ vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose).";
+  $("#pose-desc").textContent += " Mỗi lần vẽ ra 3 bản, bấm vào bản ưng ý để dùng.";
   btn.hidden = useSrc;
   $("#pose-flip").hidden = $("#pose-undo").hidden = true;
+  $("#pose-cands").hidden = true;
   if (useSrc) { stage.innerHTML = `<img src="/api/characters/${esc(current.slug)}/image" alt="">`; return; }
   const busy = poseBusy();
   const lastErr = poseJobs.find((j) => j.view === v && (j.held || "") === held && (j.grip || "auto") === grip && j.status === "error");
@@ -667,6 +669,10 @@ function renderPose() {
     try {
       const info = await api(`/api/characters/${encodeURIComponent(current.slug)}/pose/info?${qs}`);
       $("#pose-undo").hidden = !info.has_prev;
+      const box = $("#pose-cands"), cands = info.candidates || [];
+      box.hidden = cands.length < 2;
+      box.innerHTML = cands.map((n) => `<button type="button" data-name="${esc(n)}" title="Dùng bản này">` +
+        `<img src="/api/characters/${esc(current.slug)}/pose/candidate/${esc(n)}?${qs}&t=${poseVer}" alt=""></button>`).join("");
     } catch (_) { /* bỏ qua */ }
   };
   img.onerror = () => {
@@ -684,7 +690,7 @@ $("#pose-btn").addEventListener("click", async () => {
     await api(`/api/characters/${encodeURIComponent(current.slug)}/pose`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ view: $("#view").value, held, grip: held ? $("#grip").value : "auto" }),
+      body: JSON.stringify({ view: $("#view").value, held, grip: held ? $("#grip").value : "auto", variants: 3 }),
     });
     refresh();
   } catch (err) { alert(err.message); }
@@ -703,6 +709,19 @@ async function editPose(op) {
 }
 $("#pose-flip").addEventListener("click", () => editPose("flip"));
 $("#pose-undo").addEventListener("click", () => editPose("undo"));
+// chọn một trong các bản tư thế vừa vẽ thử
+$("#pose-cands").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-name]");
+  if (!b) return;
+  const held = $("#held").value;
+  try {
+    await api(`/api/characters/${encodeURIComponent(current.slug)}/pose/pick`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ view: $("#view").value, held, grip: held ? $("#grip").value : "auto", name: b.dataset.name }),
+    });
+    poseVer = Date.now(); renderPose();
+  } catch (err) { alert(err.message); }
+});
 
 $("#groups").addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-act]");

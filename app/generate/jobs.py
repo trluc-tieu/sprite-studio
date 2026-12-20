@@ -74,6 +74,7 @@ class GenJob:
     hd_size: int = 384
     held: str = ""                  # slug vật phẩm nhân vật cầm trên tay ("" = không cầm)
     grip: str = "auto"              # auto | two_hands | right_hand | left_hand
+    variants: int = 1               # số bản tư thế vẽ thử (job kind=pose)
 
     def to_dict(self):
         return asdict(self)
@@ -118,11 +119,13 @@ class Library:
             info["has_image"] = True
             poses = d / "poses"          # ảnh gốc đổi: các ảnh tư thế cũ không còn đúng
             if poses.is_dir():
-                for f in poses.glob("*.png"):
-                    f.unlink()
+                import shutil
+                for f in poses.iterdir():
+                    shutil.rmtree(f) if f.is_dir() else f.unlink()
             if kind == "item":           # ảnh vật phẩm đổi: xoá các ảnh tư thế nhân vật đang cầm vật phẩm này
-                for f in self.root.glob(f"*/poses/*__cam_{slug}*.png"):
-                    f.unlink(missing_ok=True)
+                import shutil
+                for f in self.root.glob(f"*/poses/*__cam_{slug}*"):
+                    shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink(missing_ok=True)
         (d / "character.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
         return info
 
@@ -195,6 +198,24 @@ def pose_path(char_dir: Path, view: str, held: str = "", grip: str = "auto") -> 
     return char_dir / "poses" / f"{slugify(view)}{tail}.v{POSE_VERSION}.png"
 
 
+def pose_candidates_dir(char_dir: Path, view: str, held: str = "", grip: str = "auto") -> Path:
+    p = pose_path(char_dir, view, held, grip)
+    return p.with_name(p.name[:-len(".png")] + "_cands")
+
+
+def pick_pose(char_dir: Path, view: str, held: str, grip: str, name: str) -> None:
+    """Dùng một bản tư thế đã vẽ thử làm tư thế hiện tại (giữ bản cũ để Dùng bản trước)."""
+    if not re.fullmatch(r"c\d{1,2}\.png", name):
+        raise ValueError("Bản tư thế không hợp lệ")
+    src = pose_candidates_dir(char_dir, view, held, grip) / name
+    if not src.is_file():
+        raise ValueError("Không có bản tư thế này")
+    p = pose_path(char_dir, view, held, grip)
+    if p.is_file():
+        prev_pose_path(p).write_bytes(p.read_bytes())
+    p.write_bytes(src.read_bytes())
+
+
 def prev_pose_path(pose: Path) -> Path:
     return pose.with_name(pose.stem + "_prev.png")
 
@@ -257,7 +278,7 @@ class GenQueue:
 
     # ---------- thao tác ----------
     def submit_pose(self, character: str, view: str, style: str, subject: str, seed: int | None = None,
-                    held: str = "", grip: str = "auto") -> GenJob:
+                    held: str = "", grip: str = "auto", variants: int = 3) -> GenJob:
         if not self.lib.get_character(character):
             raise ValueError("Chưa có nhân vật này")
         if view not in workflows.VIEW_TEXT and not (held and view == "keep facing direction"):
@@ -267,7 +288,8 @@ class GenQueue:
         self._check_held(held)
         j = GenJob(id=uuid.uuid4().hex[:10], character=character, action="pose", view=view, style=style,
                    seed=seed if seed is not None else int(time.time() * 1000) % 2**31, subject=subject,
-                   kind="pose", loop=False, held=held, grip=grip if held else "auto")
+                   kind="pose", loop=False, held=held, grip=grip if held else "auto",
+                   variants=max(1, min(variants, 4)))
         with self.lock:
             self.jobs[j.id] = j
         self._save()
@@ -666,7 +688,7 @@ class GenQueue:
                 self._set_status(j, "running")
             time.sleep(self.poll)
 
-    def _make_pose(self, j: GenJob, c: ComfyClient, seed: int) -> Path:
+    def _make_pose(self, j: GenJob, c: ComfyClient, seed: int, backup: bool = True) -> Path:
         """Vẽ lại nhân vật đúng góc nhìn, dáng đứng tự nhiên; lưu vào poses/<góc nhìn>.png."""
         src = self.lib.char_dir(j.character) / "source.png"
         plain = pose_path(self.lib.char_dir(j.character), j.view)
@@ -692,7 +714,7 @@ class GenQueue:
         data = c.view(base + ".png", ref.get("subfolder", ""))
         out = pose_path(self.lib.char_dir(j.character), j.view, j.held, j.grip)
         out.parent.mkdir(parents=True, exist_ok=True)
-        if out.is_file():                    # giữ bản trước để quay lại nếu bản mới tệ hơn
+        if backup and out.is_file():         # giữ bản trước để quay lại nếu bản mới tệ hơn
             prev_pose_path(out).write_bytes(out.read_bytes())
         out.write_bytes(data)
         try:
@@ -714,11 +736,28 @@ class GenQueue:
         try:
             self._set_status(j, "submitting")
             if j.kind == "pose":
-                p = self._make_pose(j, c, j.seed)
+                # vẽ vài bản (seed khác nhau) để người dùng chọn; bản đầu dùng làm tư thế hiện tại
+                cd = self.lib.char_dir(j.character)
+                cdir = pose_candidates_dir(cd, j.view, j.held, j.grip)
+                if cdir.is_dir():
+                    for f in cdir.glob("*.png"):
+                        f.unlink()
+                cdir.mkdir(parents=True, exist_ok=True)
+                main = pose_path(cd, j.view, j.held, j.grip)
+                before = main.read_bytes() if main.is_file() else None
+                for i in range(max(1, j.variants)):
+                    p = self._make_pose(j, c, j.seed + i * 7919, backup=False)
+                    (cdir / f"c{i}.png").write_bytes(p.read_bytes())
+                    j.outputs = {"candidates": sorted(f.name for f in cdir.glob("c*.png"))}
+                    self._set_status(j, "submitting")
+                first = (cdir / "c0.png").read_bytes()
+                main.write_bytes(first)
+                if before is not None:
+                    prev_pose_path(main).write_bytes(before)
                 d = self.result_dir(j)
                 d.mkdir(parents=True, exist_ok=True)
-                (d / "pose.png").write_bytes(p.read_bytes())
-                j.outputs = {"image": "pose.png"}
+                (d / "pose.png").write_bytes(first)
+                j.outputs = {"image": "pose.png", "candidates": sorted(f.name for f in cdir.glob("c*.png"))}
                 j.status, j.finished, j.position = "done", time.time(), None
                 return
             start = self.lib.char_dir(j.character) / "source.png"

@@ -18,7 +18,8 @@ from . import config
 from .setup import detect, scan as scanner
 from .setup.installer import JobManager
 from .generate import export, workflows
-from .generate.jobs import GenQueue, edit_pose, pose_path, prev_pose_path, slugify
+from .generate.jobs import (GenQueue, edit_pose, pick_pose, pose_candidates_dir, pose_path, prev_pose_path,
+                            slugify)
 
 ROOT = Path(__file__).resolve().parent.parent
 app = FastAPI(title="Sprite Studio")
@@ -525,6 +526,7 @@ class PoseIn(BaseModel):
     seed: int | None = None
     held: str = ""
     grip: str = "auto"
+    variants: int = 3
 
 
 @app.post("/api/characters/{slug}/pose")
@@ -534,7 +536,7 @@ def api_pose(slug: str, body: PoseIn):
         raise HTTPException(404, "Không có nhân vật này")
     try:
         j = gen.submit_pose(char["slug"], body.view, char["style"], char.get("subject", ""), body.seed,
-                            slugify(body.held) if body.held else "", body.grip)
+                            slugify(body.held) if body.held else "", body.grip, body.variants)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return j.to_dict()
@@ -567,8 +569,38 @@ def api_pose_edit(slug: str, body: PoseEditIn):
 
 @app.get("/api/characters/{slug}/pose/info")
 def api_pose_info(slug: str, view: str, held: str = "", grip: str = "auto"):
-    p = pose_path(gen.lib.char_dir(slugify(slug)), view, slugify(held) if held else "", grip)
-    return {"exists": p.is_file(), "has_prev": prev_pose_path(p).is_file()}
+    d, h = gen.lib.char_dir(slugify(slug)), slugify(held) if held else ""
+    p = pose_path(d, view, h, grip)
+    cdir = pose_candidates_dir(d, view, h, grip)
+    cands = sorted(f.name for f in cdir.glob("c*.png")) if cdir.is_dir() else []
+    return {"exists": p.is_file(), "has_prev": prev_pose_path(p).is_file(), "candidates": cands}
+
+
+@app.get("/api/characters/{slug}/pose/candidate/{name}")
+def api_pose_candidate(slug: str, name: str, view: str, held: str = "", grip: str = "auto"):
+    if not re.fullmatch(r"c\d{1,2}\.png", name):
+        raise HTTPException(404)
+    f = pose_candidates_dir(gen.lib.char_dir(slugify(slug)), view, slugify(held) if held else "", grip) / name
+    if not f.is_file():
+        raise HTTPException(404)
+    return FileResponse(f, headers={"Cache-Control": "no-store"})
+
+
+class PosePickIn(BaseModel):
+    view: str
+    held: str = ""
+    grip: str = "auto"
+    name: str
+
+
+@app.post("/api/characters/{slug}/pose/pick")
+def api_pose_pick(slug: str, body: PosePickIn):
+    try:
+        pick_pose(gen.lib.char_dir(slugify(slug)), body.view, slugify(body.held) if body.held else "",
+                  body.grip, body.name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
 
 
 def _job(job_id: str):

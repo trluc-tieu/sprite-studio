@@ -129,19 +129,22 @@ def pose_prompt(view: str, style: str, backdrop: str = "gray", item: str = "", g
     hold = ""
     if item:
         if grip == "two_hands":
-            arms = (f"both hands hold {item} from image 2 together in a natural two-handed grip, "
-                    "fingers gripping it naturally")
+            arms = (f"both hands hold {item} from image 2 together in a natural two-handed grip by its handle, "
+                    "fingers wrapped around it so it is clearly attached to the hands")
         elif grip == "right_hand":
-            arms = (f"the right hand holds {item} from image 2, the fingers grip it naturally; "
+            arms = (f"the right hand holds {item} from image 2 by its handle or grip, fingers wrapped around it so it "
+                    "is clearly attached to the hand, held the way a person really uses it; "
                     "the left hand is empty and relaxed at the side")
         elif grip == "left_hand":
-            arms = (f"the left hand holds {item} from image 2, the fingers grip it naturally; "
+            arms = (f"the left hand holds {item} from image 2 by its handle or grip, fingers wrapped around it so it "
+                    "is clearly attached to the hand, held the way a person really uses it; "
                     "the right hand is empty and relaxed at the side")
         else:
-            arms = (f"one hand holds {item} from image 2, the fingers grip it naturally; the other hand is empty "
+            arms = (f"one hand holds {item} from image 2 by its handle or grip, fingers wrapped around it so it is "
+                    "clearly attached to the hand, held the way a person really uses it; the other hand is empty "
                     "and relaxed at the side")
-        hold = (" Exactly one item: copy the exact design and colors of the item from image 2, scaled to fit the "
-                "character's hand. Do not draw a second copy of the item.")
+        hold = (" Exactly one item: copy the exact design and colors of the item from image 2, at a realistic size "
+                "relative to the character. Do not draw a second copy of the item, no floating or detached parts.")
     view_desc = VIEW_TEXT.get(
         view,
         "the exact same camera angle and facing direction as image 1" if view == "keep facing direction" else view,
