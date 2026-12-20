@@ -646,7 +646,11 @@ class GenQueue:
                 if st.get("status_str") == "error":
                     msgs = [m[1].get("exception_message", "") for m in st.get("messages", [])
                             if m[0] == "execution_error"]
-                    raise ComfyError("ComfyUI báo lỗi khi chạy: " + ("; ".join(msgs) or "không rõ"))
+                    text = "; ".join(msgs) or "không rõ"
+                    if "K mismatch" in text:
+                        text += (" (ComfyUI đang chạy với --fast bật fp16_accumulation, không hợp với Wan GGUF. "
+                                 "Trên Colab: mở notebook bản mới hoặc bỏ '--fast' ở ô 6 rồi chạy lại ô đó.)")
+                    raise ComfyError("ComfyUI báo lỗi khi chạy: " + text)
                 if st.get("completed", True):
                     return h
             pos = c.queue_position(j.prompt_id)
