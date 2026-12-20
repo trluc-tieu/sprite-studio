@@ -17,9 +17,9 @@ from pydantic import BaseModel
 from . import config
 from .setup import detect, scan as scanner
 from .setup.installer import JobManager
-from .generate import export, workflows
-from .generate.jobs import (GenQueue, edit_pose, pick_pose, pose_candidates_dir, pose_path, prev_pose_path,
-                            slugify)
+from .generate import export, model3d, workflows
+from .generate.jobs import (GenQueue, apose_path, edit_pose, pick_pose, pose_candidates_dir, pose_path,
+                            prev_pose_path, slugify)
 
 ROOT = Path(__file__).resolve().parent.parent
 app = FastAPI(title="Sprite Studio")
@@ -732,7 +732,8 @@ def api_gen_delete(job_id: str):
 
 @app.get("/api/gen/jobs/{job_id}/file/{name}")
 def api_gen_file(job_id: str, name: str):
-    if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|pose\.png|c\d{1,2}\.png|f\d{2,3}\.png)", name):
+    if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|pose\.png|input\.png|model\.glb|c\d{1,2}\.png"
+                        r"|f\d{2,3}\.png)", name):
         raise HTTPException(404)
     j = _job(job_id)
     f = gen.result_dir(j) / name
@@ -740,6 +741,9 @@ def api_gen_file(job_id: str, name: str):
         raise HTTPException(404)
     # kết quả đã xong và chưa chỉnh sửa thì cho trình duyệt nhớ lâu
     cache = "public, max-age=86400" if (j.status == "done" and not j.outputs.get("edited")) else "no-store"
+    if name.endswith(".glb"):
+        fname = f"{j.character}_3d_{j.id}.glb"
+        return FileResponse(f, media_type="model/gltf-binary", filename=fname, headers={"Cache-Control": cache})
     return FileResponse(f, headers={"Cache-Control": cache})
 
 
@@ -806,6 +810,70 @@ def api_atlas(slug: str, held: str | None = None):
                     headers={"Content-Disposition": f'attachment; filename="{char["slug"]}{suffix}_atlas.zip"'})
 
 
+# ---------------- Model 3D (để gắn xương, đổi vũ khí) ----------------
+
+def _model3d_limits() -> dict:
+    """Mức chất lượng dùng được theo VRAM của GPU đang chạy (máy này hoặc Colab)."""
+    _, comfy = _current()
+    hw, rep = _cached_scan(comfy)
+    vram = float(hw.vram_gb or 0)
+    group = next((g for g in rep.get("groups", []) if g["id"] == "model3d"), None)
+    qualities = [{"key": k, "label": q["label"], "min_vram": q["min_vram"], "allowed": vram >= q["min_vram"]}
+                 for k, q in model3d.QUALITIES.items()]
+    blocked = not any(q["allowed"] for q in qualities)
+    msg = ""
+    if blocked:
+        gpu_txt = f"GPU {vram:g} GB VRAM chưa đủ" if vram > 0 else "Không thấy GPU NVIDIA nên chưa đủ sức"
+        msg = (f"{gpu_txt} để dựng model 3D (cần từ {model3d.MIN_VRAM} GB). Hãy dùng máy có "
+               "card mạnh hơn (mở Sprite Studio của máy đó qua mạng LAN) hoặc chạy trên Google Colab.")
+    elif not all(q["allowed"] for q in qualities):
+        top = max(q["min_vram"] for q in qualities)
+        msg = (f"GPU {vram:g} GB VRAM: mức cao hơn cần từ {top} GB, dùng được khi chạy trên card mạnh hơn "
+               "hoặc Google Colab.")
+    return {"vram": vram, "gpu": hw.gpus[0]["name"] if hw.gpus else "", "qualities": qualities,
+            "blocked": blocked, "message": msg,
+            "models_ready": bool(group and group["complete"]),
+            "missing_models": [m["file"] for m in (group or {}).get("models", []) if not m["found"]]}
+
+
+@app.get("/api/model3d/options")
+def api_model3d_options():
+    out = _model3d_limits()
+    out.update(engines=[{"key": k, "label": v} for k, v in model3d.ENGINES.items()],
+               sources=[{"key": k, "label": v} for k, v in model3d.SOURCES.items()],
+               comfy_url=comfy_url())
+    return out
+
+
+class Model3DIn(BaseModel):
+    engine: str = "pixal3d"
+    quality: str = "game"
+    src: str = "apose"
+    redo_pose: bool = False
+    seed: int | None = None
+
+
+@app.post("/api/characters/{slug}/model3d")
+def api_model3d_submit(slug: str, body: Model3DIn):
+    lim = _model3d_limits()
+    q = next((q for q in lim["qualities"] if q["key"] == body.quality), None)
+    if q and not q["allowed"]:
+        raise HTTPException(400, lim["message"] or f"Mức này cần từ {q['min_vram']} GB VRAM")
+    try:
+        j = gen.submit_model3d(slugify(slug), body.engine, body.quality, body.src, body.redo_pose, body.seed)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return j.to_dict()
+
+
+@app.get("/api/characters/{slug}/apose")
+def api_apose_image(slug: str):
+    f = apose_path(gen.lib.char_dir(slugify(slug)))
+    if not f.is_file():
+        raise HTTPException(404, "Chưa có ảnh dáng chữ A")
+    return FileResponse(f, headers={"Cache-Control": "no-store"})
+
+
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
 
 
@@ -817,6 +885,11 @@ def index():
 @app.get("/animate")
 def animate_page():
     return FileResponse(ROOT / "web" / "animate.html")
+
+
+@app.get("/model3d")
+def model3d_page():
+    return FileResponse(ROOT / "web" / "model3d.html")
 
 
 @app.get("/viewer")

@@ -14,6 +14,10 @@ Gồm ba trang:
   **chỉnh nhanh FPS & bỏ frame lỗi/trùng** (lưu đè hoặc khôi phục gốc), tua frame, bóng frame trước, đường chân;
   chế độ **Chuỗi** hỗ trợ **kéo thả sắp xếp thứ tự** phát nối các animation; **Sân thử** điều khiển nhân vật bằng phím
   (←/→ đi, Shift chạy, W nhảy, J tấn công, K phép, H bị đánh, L gục).
+- **Model 3D** (`/model3d`): dựng model 3D (.glb có màu) từ ảnh nhân vật hoặc vật phẩm bằng Pixal3D / TRELLIS.2
+  có sẵn trong ComfyUI, để sau này gắn xương và đổi vũ khí trong game 3D (Godot). Nhân vật nên để AI vẽ lại dáng chữ A,
+  nhìn thẳng, tay không; vũ khí dựng thành model riêng. Mức chất lượng mở theo VRAM: từ 8 GB (nhẹ cho game),
+  11 GB (vừa), 16 GB (chi tiết, ví dụ trên Colab). Cần chọn nhóm "Model 3D" ở trang Thiết lập để tải mô hình.
 - **Thiết lập** (`/`): kiểm tra máy, báo thiếu, cài bổ sung.
 
 ## Animation được lưu ở đâu?

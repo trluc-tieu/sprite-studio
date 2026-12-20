@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from . import post, workflows
+from . import model3d, post, workflows
 from .comfy_client import ComfyClient, ComfyError
 
 ACTIVE = ("queued", "submitting", "waiting", "running", "saving")
@@ -75,6 +75,9 @@ class GenJob:
     held: str = ""                  # slug vật phẩm nhân vật cầm trên tay ("" = không cầm)
     grip: str = "auto"              # auto | two_hands | right_hand | left_hand
     variants: int = 1               # số bản tư thế vẽ thử (job kind=pose)
+    engine: str = ""                # job kind=model3d: pixal3d | trellis2
+    quality: str = ""               # job kind=model3d: game | balanced | detail
+    src: str = ""                   # job kind=model3d: apose | source (ảnh đầu vào)
 
     def to_dict(self):
         return asdict(self)
@@ -240,6 +243,11 @@ def pick_pose(char_dir: Path, view: str, held: str, grip: str, name: str) -> Non
     p.write_bytes(src.read_bytes())
 
 
+def apose_path(char_dir: Path) -> Path:
+    """Ảnh dáng chữ A nhìn thẳng, tay không: đầu vào để dựng model 3D gắn xương."""
+    return char_dir / "poses" / "a_pose_3d.png"
+
+
 def prev_pose_path(pose: Path) -> Path:
     return pose.with_name(pose.stem + "_prev.png")
 
@@ -330,6 +338,30 @@ class GenQueue:
                    style=char.get("style", "hd"), subject=char.get("subject", ""),
                    seed=seed if seed is not None else int(time.time() * 1000) % 2**31,
                    kind="edit", loop=False, custom_motion=instruction.strip()[:500], variants=max(1, min(variants, 4)))
+        with self.lock:
+            self.jobs[j.id] = j
+        self._save()
+        self.wake.set()
+        return j
+
+    def submit_model3d(self, character: str, engine: str = "pixal3d", quality: str = "game",
+                       src: str = "apose", redo_pose: bool = False, seed: int | None = None) -> GenJob:
+        char = self.lib.get_character(character)
+        if not char:
+            raise ValueError("Chưa có nhân vật này")
+        if engine not in model3d.ENGINES:
+            raise ValueError("Engine 3D không hợp lệ")
+        if quality not in model3d.QUALITIES:
+            raise ValueError("Mức chất lượng không hợp lệ")
+        if src not in model3d.SOURCES:
+            raise ValueError("Ảnh đầu vào không hợp lệ")
+        if char.get("kind") == "item":           # vật phẩm (vũ khí...): dựng thẳng từ ảnh gốc
+            src = "source"
+        j = GenJob(id=uuid.uuid4().hex[:10], character=character, action="model3d", view="front view",
+                   style=char.get("style", "hd"), subject=char.get("subject", ""),
+                   seed=seed if seed is not None else int(time.time() * 1000) % 2**31,
+                   kind="model3d", loop=False, engine=engine, quality=quality, src=src,
+                   custom_motion="redo" if (redo_pose and src == "apose") else "")
         with self.lock:
             self.jobs[j.id] = j
         self._save()
@@ -729,7 +761,7 @@ class GenQueue:
             time.sleep(self.poll)
 
     def _make_pose(self, j: GenJob, c: ComfyClient, seed: int, backup: bool = True,
-                   out: Path | None = None) -> Path:
+                   out: Path | None = None, prompt: str = "") -> Path:
         """Vẽ lại nhân vật đúng góc nhìn, dáng đứng tự nhiên; lưu vào poses/<góc nhìn>.png.
         Job kind=edit: sửa ảnh gốc theo mô tả (j.custom_motion), lưu vào `out`."""
         src = self.lib.char_dir(j.character) / "source.png"
@@ -746,7 +778,7 @@ class GenQueue:
                                  seed=seed, prefix=f"sprite_studio/{j.character}/pose_{j.id}",
                                  model_files=self.model_files_fn(), backdrop=post.pick_backdrop(src),
                                  item_image=item_image, item_desc=item_desc, grip=j.grip,
-                                 instruction=j.custom_motion if j.kind == "edit" else "")
+                                 instruction=j.custom_motion if j.kind == "edit" else "", prompt=prompt)
         h = self._wait(j, c, g)
         imgs = [im for out in h.get("outputs", {}).values() for im in out.get("images", [])]
         ref = next((im for im in imgs if "_raw" not in im["filename"]), None)
@@ -790,6 +822,9 @@ class GenQueue:
                     self._set_status(j, "submitting")
                 j.outputs = {"candidates": names}
                 j.status, j.finished, j.position = "done", time.time(), None
+                return
+            if j.kind == "model3d":
+                self._run_model3d(j, c)
                 return
             if j.kind == "pose":
                 # vẽ vài bản (seed khác nhau) để người dùng chọn; bản đầu dùng làm tư thế hiện tại
@@ -856,6 +891,42 @@ class GenQueue:
         finally:
             for r in raws:
                 (d / r).unlink(missing_ok=True)
+        j.status, j.finished, j.position = "done", time.time(), None
+
+    def _run_model3d(self, j: GenJob, c: ComfyClient) -> None:
+        """Ảnh -> (vẽ dáng chữ A nếu cần) -> Pixal3D/TRELLIS.2 -> model.glb trong thư mục kết quả."""
+        d = self.result_dir(j)
+        d.mkdir(parents=True, exist_ok=True)
+        cd = self.lib.char_dir(j.character)
+        src = cd / "source.png"
+        if j.src == "apose":
+            ap = apose_path(cd)
+            if not ap.is_file() or j.custom_motion == "redo":
+                self._make_pose(j, c, j.seed, backup=True, out=ap,
+                                prompt=model3d.apose_prompt(j.style, post.pick_backdrop(src)))
+                self._set_status(j, "submitting")
+            src = ap
+        prepared = model3d.prepare_image(src.read_bytes(), j.style)
+        (d / "input.png").write_bytes(prepared)
+        j.outputs = {"input": "input.png"}
+        files, missing = model3d.pick_files(j.engine, c.model_options(
+            [model3d.FILES[k][0] for k in model3d.needed_files(j.engine)]))
+        if missing:
+            names = ", ".join(model3d.FILES[k][2] for k in missing)
+            raise ComfyError(f"ComfyUI chưa có mô hình: {names}. Vào trang Thiết lập, chọn nhóm "
+                             "\"Model 3D\" rồi bấm cài.")
+        image = c.upload_image(prepared, f"{j.character}_3d.png")
+        g = model3d.build(image=image, engine=j.engine, quality=j.quality, seed=j.seed, files=files,
+                          prefix=f"sprite_studio/{j.character}/3d_{j.id}")
+        h = self._wait(j, c, g)
+        self._set_status(j, "saving")
+        refs = model3d.glb_refs(h)
+        if not refs:
+            raise ComfyError("Không thấy file .glb trong kết quả của ComfyUI")
+        r = refs[-1]
+        data = c.view(r["filename"], r.get("subfolder", ""), r.get("type", "output"))
+        (d / "model.glb").write_bytes(data)
+        j.outputs = {"input": "input.png", "model": "model.glb", "bytes": len(data)}
         j.status, j.finished, j.position = "done", time.time(), None
 
     def _held_desc(self, j: GenJob) -> str:
