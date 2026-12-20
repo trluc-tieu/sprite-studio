@@ -459,7 +459,79 @@ def api_character_image(slug: str):
     f = gen.lib.char_dir(slugify(slug)) / "source.png"
     if not f.is_file():
         raise HTTPException(404)
-    return FileResponse(f)
+    return FileResponse(f, headers={"Cache-Control": "no-store"})
+
+
+# ---------- sửa tạo hình ảnh gốc (nhân vật / vật phẩm) ----------
+class EditIn(BaseModel):
+    instruction: str
+    variants: int = 2
+
+
+@app.post("/api/characters/{slug}/edit")
+def api_edit_submit(slug: str, body: EditIn):
+    """AI sửa ảnh gốc theo mô tả (FLUX.2 klein). Kết quả là vài bản để chọn, chưa thay ảnh gốc."""
+    try:
+        j = gen.submit_edit(slugify(slug), body.instruction, body.variants)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return j.to_dict()
+
+
+class ApplyIn(BaseModel):
+    job: str
+    name: str
+
+
+def _png_bytes(raw: bytes) -> bytes:
+    from PIL import Image
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(400, "Ảnh quá lớn (tối đa 20 MB)")
+    try:
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+    except Exception:
+        raise HTTPException(400, "Không đọc được ảnh")
+    buf = io.BytesIO()
+    im.convert("RGBA").save(buf, "PNG")
+    return buf.getvalue()
+
+
+@app.post("/api/characters/{slug}/image/apply")
+def api_image_apply(slug: str, body: ApplyIn):
+    """Dùng một bản AI sửa làm ảnh gốc mới (ảnh cũ vào history, hoàn tác được)."""
+    s = slugify(slug)
+    j = _job(body.job)
+    if j.character != s or j.kind != "edit" or not re.fullmatch(r"c\d{1,2}\.png", body.name):
+        raise HTTPException(400, "Bản sửa không hợp lệ")
+    f = gen.result_dir(j) / body.name
+    if not f.is_file():
+        raise HTTPException(404, "Không có bản sửa này")
+    gen.lib.replace_image(s, f.read_bytes())
+    return {"ok": True}
+
+
+@app.post("/api/characters/{slug}/image/upload")
+async def api_image_upload(slug: str, image: UploadFile = File(...)):
+    """Lưu ảnh đã sửa tay (bút tẩy / tô màu trên trình duyệt) làm ảnh gốc mới."""
+    s = slugify(slug)
+    if not gen.lib.get_character(s):
+        raise HTTPException(404, "Không có nhân vật này")
+    gen.lib.replace_image(s, _png_bytes(await image.read()))
+    return {"ok": True}
+
+
+@app.post("/api/characters/{slug}/image/undo")
+def api_image_undo(slug: str):
+    if not gen.lib.undo_image(slugify(slug)):
+        raise HTTPException(400, "Không còn bản cũ để quay lại")
+    return {"ok": True}
+
+
+@app.get("/api/characters/{slug}/image/info")
+def api_image_info(slug: str):
+    hist = gen.lib.char_dir(slugify(slug)) / "history"
+    return {"history": len(list(hist.glob("*.png"))) if hist.is_dir() else 0}
 
 
 class GenIn(BaseModel):
@@ -660,7 +732,7 @@ def api_gen_delete(job_id: str):
 
 @app.get("/api/gen/jobs/{job_id}/file/{name}")
 def api_gen_file(job_id: str, name: str):
-    if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|pose\.png|f\d{2,3}\.png)", name):
+    if not re.fullmatch(r"(sheet\.png|sheet\.json|preview\.gif|pose\.png|c\d{1,2}\.png|f\d{2,3}\.png)", name):
         raise HTTPException(404)
     j = _job(job_id)
     f = gen.result_dir(j) / name

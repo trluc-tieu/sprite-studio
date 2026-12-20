@@ -78,3 +78,12 @@ a.btn { padding:8px 14px; border-radius:8px; border:1px solid var(--accent); col
 .pose-cands button { padding:2px; border:2px solid var(--line); border-radius:8px; background:var(--card); cursor:pointer; }
 .pose-cands button:hover { border-color:var(--accent, #3b5bdb); }
 .pose-cands img { display:block; height:72px; image-rendering:pixelated; }
+.fix-box { margin-top:10px; border-top:1px solid var(--line); padding-top:8px; }
+.fix-box summary { cursor:pointer; font-weight:600; font-size:14px; }
+.fix-editor { position:fixed; inset:0; z-index:50; background:rgba(0,0,0,.75); display:flex; flex-direction:column; }
+.fe-bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:10px 14px; background:var(--card); }
+.fe-bar button.on { border-color:var(--accent); color:var(--accent); }
+.fe-bar .grow { flex:1; }
+.fe-stage { flex:1; overflow:auto; display:flex; align-items:center; justify-content:center; padding:20px; }
+.fe-stage canvas { image-rendering:pixelated; cursor:crosshair; touch-action:none;
+  background:repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 0 0/16px 16px; }

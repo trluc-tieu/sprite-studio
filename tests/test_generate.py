@@ -197,6 +197,21 @@ def test_full_flow_and_exports(tmp_path, comfy):
     assert pj.status == "done" and (q.result_dir(pj) / "pose.png").is_file()
     assert all(x.kind == "anim" for x in q.list("hiep_si"))
     assert [x.id for x in q.list("hiep_si", "pose")] == [pj.id]
+    assert len(pj.outputs["candidates"]) == 3
+    # AI sửa tạo hình: ra 2 bản, chưa thay ảnh gốc; chọn bản thì ảnh cũ vào history, hoàn tác được
+    before = (q.lib.char_dir("hiep_si") / "source.png").read_bytes()
+    ej = q.submit_edit("hiep_si", "remove the extra handle", variants=2)
+    deadline = time.time() + 10
+    while time.time() < deadline and ej.status != "done":
+        time.sleep(0.05)
+    assert ej.status == "done" and ej.outputs["candidates"] == ["c0.png", "c1.png"]
+    assert (q.lib.char_dir("hiep_si") / "source.png").read_bytes() == before
+    edit_prompt = list(FakeComfy.prompts.values())[-1]
+    assert any("remove the extra handle" in str(n["inputs"].get("text", "")) for n in edit_prompt.values())
+    q.lib.replace_image("hiep_si", (q.result_dir(ej) / "c1.png").read_bytes())
+    assert (q.lib.char_dir("hiep_si") / "source.png").read_bytes() != before
+    assert q.lib.undo_image("hiep_si")
+    assert (q.lib.char_dir("hiep_si") / "source.png").read_bytes() == before
     # đổi ảnh gốc thì xoá ảnh tư thế cũ
     q.lib.save_character("Hiệp sĩ", "a knight", "pixel", png(64, 64))
     assert not (pose_path(q.lib.char_dir("hiep_si"), "side view")).exists()

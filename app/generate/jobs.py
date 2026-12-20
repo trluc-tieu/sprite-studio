@@ -115,19 +115,43 @@ class Library:
         info = self.get_character(slug) or {"slug": slug, "created": time.time()}
         info.update(name=name, subject=subject, style=style, kind=kind)
         if image:
-            (d / "source.png").write_bytes(image)
+            self._set_image(slug, image, kind)
             info["has_image"] = True
-            poses = d / "poses"          # ảnh gốc đổi: các ảnh tư thế cũ không còn đúng
-            if poses.is_dir():
-                import shutil
-                for f in poses.iterdir():
-                    shutil.rmtree(f) if f.is_dir() else f.unlink()
-            if kind == "item":           # ảnh vật phẩm đổi: xoá các ảnh tư thế nhân vật đang cầm vật phẩm này
-                import shutil
-                for f in self.root.glob(f"*/poses/*__cam_{slug}*"):
-                    shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink(missing_ok=True)
         (d / "character.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
         return info
+
+    def _set_image(self, slug: str, image: bytes, kind: str) -> None:
+        import shutil
+        d = self.char_dir(slug)
+        (d / "source.png").write_bytes(image)
+        poses = d / "poses"          # ảnh gốc đổi: các ảnh tư thế cũ không còn đúng
+        if poses.is_dir():
+            for f in poses.iterdir():
+                shutil.rmtree(f) if f.is_dir() else f.unlink()
+        if kind == "item":           # ảnh vật phẩm đổi: xoá các ảnh tư thế nhân vật đang cầm vật phẩm này
+            for f in self.root.glob(f"*/poses/*__cam_{slug}*"):
+                shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink(missing_ok=True)
+
+    def replace_image(self, slug: str, png: bytes) -> None:
+        """Thay ảnh gốc (sau khi sửa tạo hình), giữ bản cũ trong history/ để hoàn tác."""
+        d = self.char_dir(slug)
+        src = d / "source.png"
+        if src.is_file():
+            hist = d / "history"
+            hist.mkdir(exist_ok=True)
+            (hist / f"{time.strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:4]}.png").write_bytes(src.read_bytes())
+        self._set_image(slug, png, (self.get_character(slug) or {}).get("kind", "character"))
+
+    def undo_image(self, slug: str) -> bool:
+        hist = self.char_dir(slug) / "history"
+        olds = sorted(hist.glob("*.png")) if hist.is_dir() else []
+        if not olds:
+            return False
+        last = olds[-1]
+        data = last.read_bytes()
+        last.unlink()
+        self._set_image(slug, data, (self.get_character(slug) or {}).get("kind", "character"))
+        return True
 
     def delete_character(self, slug: str, jobs: list[dict] | None = None) -> Path | None:
         """Chuyển thư mục nhân vật vào data/trash/<tên>_<thời gian>/ (lỡ tay còn lấy lại được)."""
@@ -290,6 +314,22 @@ class GenQueue:
                    seed=seed if seed is not None else int(time.time() * 1000) % 2**31, subject=subject,
                    kind="pose", loop=False, held=held, grip=grip if held else "auto",
                    variants=max(1, min(variants, 4)))
+        with self.lock:
+            self.jobs[j.id] = j
+        self._save()
+        self.wake.set()
+        return j
+
+    def submit_edit(self, character: str, instruction: str, variants: int = 2, seed: int | None = None) -> GenJob:
+        char = self.lib.get_character(character)
+        if not char:
+            raise ValueError("Chưa có nhân vật này")
+        if not instruction.strip():
+            raise ValueError("Hãy mô tả chỗ cần sửa")
+        j = GenJob(id=uuid.uuid4().hex[:10], character=character, action="edit", view="keep facing direction",
+                   style=char.get("style", "hd"), subject=char.get("subject", ""),
+                   seed=seed if seed is not None else int(time.time() * 1000) % 2**31,
+                   kind="edit", loop=False, custom_motion=instruction.strip()[:500], variants=max(1, min(variants, 4)))
         with self.lock:
             self.jobs[j.id] = j
         self._save()
@@ -688,8 +728,10 @@ class GenQueue:
                 self._set_status(j, "running")
             time.sleep(self.poll)
 
-    def _make_pose(self, j: GenJob, c: ComfyClient, seed: int, backup: bool = True) -> Path:
-        """Vẽ lại nhân vật đúng góc nhìn, dáng đứng tự nhiên; lưu vào poses/<góc nhìn>.png."""
+    def _make_pose(self, j: GenJob, c: ComfyClient, seed: int, backup: bool = True,
+                   out: Path | None = None) -> Path:
+        """Vẽ lại nhân vật đúng góc nhìn, dáng đứng tự nhiên; lưu vào poses/<góc nhìn>.png.
+        Job kind=edit: sửa ảnh gốc theo mô tả (j.custom_motion), lưu vào `out`."""
         src = self.lib.char_dir(j.character) / "source.png"
         plain = pose_path(self.lib.char_dir(j.character), j.view)
         # cầm vật phẩm: vẽ từ tư thế không cầm (đã đúng góc nhìn) nếu có, chỉ thêm vật phẩm vào tay
@@ -703,7 +745,8 @@ class GenQueue:
         g = workflows.build_pose(workflows.load_edit_template(j.style), image=image, view=j.view, style=j.style,
                                  seed=seed, prefix=f"sprite_studio/{j.character}/pose_{j.id}",
                                  model_files=self.model_files_fn(), backdrop=post.pick_backdrop(src),
-                                 item_image=item_image, item_desc=item_desc, grip=j.grip)
+                                 item_image=item_image, item_desc=item_desc, grip=j.grip,
+                                 instruction=j.custom_motion if j.kind == "edit" else "")
         h = self._wait(j, c, g)
         imgs = [im for out in h.get("outputs", {}).values() for im in out.get("images", [])]
         ref = next((im for im in imgs if "_raw" not in im["filename"]), None)
@@ -712,7 +755,7 @@ class GenQueue:
             raise ComfyError("Không thấy ảnh tư thế trong kết quả của ComfyUI")
         base = re.sub(r"(_x\d+)?\.png$", "", ref["filename"])
         data = c.view(base + ".png", ref.get("subfolder", ""))
-        out = pose_path(self.lib.char_dir(j.character), j.view, j.held, j.grip)
+        out = out or pose_path(self.lib.char_dir(j.character), j.view, j.held, j.grip)
         out.parent.mkdir(parents=True, exist_ok=True)
         if backup and out.is_file():         # giữ bản trước để quay lại nếu bản mới tệ hơn
             prev_pose_path(out).write_bytes(out.read_bytes())
@@ -735,6 +778,19 @@ class GenQueue:
         j.started = time.time()
         try:
             self._set_status(j, "submitting")
+            if j.kind == "edit":
+                # sửa tạo hình ảnh gốc theo mô tả: vẽ vài bản để chọn, chưa thay ảnh gốc cho tới khi người dùng chọn
+                d = self.result_dir(j)
+                d.mkdir(parents=True, exist_ok=True)
+                names = []
+                for i in range(max(1, j.variants)):
+                    self._make_pose(j, c, j.seed + i * 7919, backup=False, out=d / f"c{i}.png")
+                    names.append(f"c{i}.png")
+                    j.outputs = {"candidates": list(names)}
+                    self._set_status(j, "submitting")
+                j.outputs = {"candidates": names}
+                j.status, j.finished, j.position = "done", time.time(), None
+                return
             if j.kind == "pose":
                 # vẽ vài bản (seed khác nhau) để người dùng chọn; bản đầu dùng làm tư thế hiện tại
                 cd = self.lib.char_dir(j.character)

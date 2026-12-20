@@ -60,6 +60,22 @@
         <p id="char-error" class="error"></p>
       </form>
       <div id="char-info"></div>
+      <details class="fix-box" id="fix-box" hidden>
+        <summary>Sửa tạo hình ảnh gốc</summary>
+        <p class="sub">Ảnh có vài điểm lỗi? Sửa trước khi dùng để tạo tư thế và animation. Ảnh cũ được giữ lại, quay lại được.</p>
+        <label>Nhờ AI sửa: mô tả chỗ cần sửa (tiếng Anh tốt nhất)
+          <textarea id="fix-text" rows="2" placeholder="remove the extra handle at the bottom; make the blade straight"></textarea></label>
+        <div class="row">
+          <button type="button" class="small" id="fix-tr">Dịch sang tiếng Anh</button>
+          <button type="button" class="primary small" id="fix-go">AI vẽ 2 bản sửa</button>
+        </div>
+        <p class="sub" id="fix-status"></p>
+        <div class="pose-cands" id="fix-cands" hidden></div>
+        <div class="row">
+          <button type="button" class="small" id="fix-hand">Sửa tay (tẩy / tô)</button>
+          <button type="button" class="small" id="img-undo" hidden>Quay lại ảnh trước</button>
+        </div>
+      </details>
     </section>
 
     <section class="panel" id="gen-panel" hidden>
@@ -144,6 +160,23 @@
     <div id="groups"></div>
   </main>
 </div>
+<div class="fix-editor" id="fix-editor" hidden>
+  <div class="fe-bar">
+    <b>Sửa tay</b>
+    <button type="button" data-tool="erase" class="on">Tẩy</button>
+    <button type="button" data-tool="paint">Bút</button>
+    <button type="button" data-tool="pick">Hút màu</button>
+    <input type="color" id="fe-color" value="#000000" title="Màu bút">
+    <label class="inline">Cỡ <input type="range" id="fe-size" min="1" max="64" value="6"></label>
+    <label class="inline">Phóng <input type="range" id="fe-zoom" min="1" max="12" step="0.5" value="2"></label>
+    <button type="button" id="fe-undo">Hoàn tác</button>
+    <span class="grow"></span>
+    <button type="button" id="fe-cancel">Huỷ</button>
+    <button type="button" class="primary" id="fe-save">Lưu làm ảnh gốc</button>
+  </div>
+  <div class="fe-stage"><canvas id="fe-canvas"></canvas></div>
+</div>
 <script src="/static/animate.js"></script>
+<script src="/static/fix.js"></script>
 </body>
 </html>

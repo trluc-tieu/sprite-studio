@@ -200,9 +200,16 @@ def _rename_models(g: dict, model_files: dict[str, str]) -> None:
                 n["inputs"][key] = rename[val]
 
 
+def edit_prompt(instruction: str, style: str, backdrop: str = "gray") -> str:
+    art = "pixel art style, same outline and pixel size" if style == "pixel" else "hand-painted art style"
+    return (f"Edit the image 1: {instruction.strip().rstrip('.')}. Change only that. Keep everything else exactly "
+            f"identical: same subject, shape, design, colors, proportions, size, camera angle and {art}. "
+            f"Plain solid {backdrop} background, no ground shadow.")
+
+
 def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, prefix: str,
                model_files: dict[str, str], backdrop: str = "gray", item_image: str = "",
-               item_desc: str = "", grip: str = "auto") -> dict:
+               item_desc: str = "", grip: str = "auto", instruction: str = "") -> dict:
     """Vẽ lại nhân vật đúng góc nhìn và dáng đứng tự nhiên (bỏ T-pose) bằng FLUX.2 klein, trước khi tạo animation.
     Dùng mẫu chỉnh sửa của SpriteKiln. Có item_image: ảnh tham chiếu thứ hai là vật phẩm nhân vật cầm trên tay;
     không có thì bỏ ảnh tham chiếu thứ hai."""
@@ -245,8 +252,9 @@ def build_pose(template: dict, *, image: str, view: str, style: str, seed: int, 
     g[main_id]["inputs"]["image"] = image
     for n in _nodes(g, "CLIPTextEncode"):
         if isinstance(n["inputs"].get("text"), str):
-            n["inputs"]["text"] = pose_prompt(view, style, backdrop,
-                                              (item_desc or "the item") if item_image else "", grip=grip)
+            n["inputs"]["text"] = (edit_prompt(instruction, style, backdrop) if instruction else
+                                   pose_prompt(view, style, backdrop,
+                                               (item_desc or "the item") if item_image else "", grip=grip))
     _apply_backdrop(g, backdrop)
     # ảnh tĩnh HD: tách theo mặt nạ BiRefNet, không cắt khung/thu nhỏ, và lưu thêm ảnh thô (còn nền).
     # post.merge_pose ghép lại: phần nào khác hẳn màu nền mà BiRefNet bỏ sót (váy sáng, vải mỏng) được lấy lại.
