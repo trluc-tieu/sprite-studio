@@ -1,7 +1,6 @@
 """Hàng đợi tạo animation: mỗi job là một hành động của một nhân vật, chạy lần lượt trên ComfyUI."""
 from __future__ import annotations
 
-import io
 import json
 import re
 import threading
@@ -79,7 +78,7 @@ class GenJob:
     engine: str = ""                # job kind=model3d: pixal3d | trellis2
     quality: str = ""               # job kind=model3d: game | balanced | detail
     src: str = ""                   # job kind=model3d: tpose | apose | source (ảnh đầu vào)
-    views: str = "front"            # job kind=model3d: front | four (thêm mặt bên, mặt sau do AI vẽ)
+    views: str = "front"            # job kind=model3d: chỉ dựng từ mặt trước (giữ trường cho job cũ)
 
     def to_dict(self):
         return asdict(self)
@@ -246,7 +245,7 @@ def pick_pose(char_dir: Path, view: str, held: str, grip: str, name: str) -> Non
 
 
 def pose3d_path(char_dir: Path, pose: str, side: str = "front") -> Path:
-    """Ảnh dáng chuẩn (chữ T/chữ A, tay không) để dựng model 3D gắn xương; side = front | side | back."""
+    """Ảnh dáng chuẩn (chữ T/chữ A, tay không, nhìn thẳng) để dựng model 3D gắn xương."""
     return char_dir / "poses" / f"{pose}_3d_{side}.png"
 
 
@@ -347,8 +346,7 @@ class GenQueue:
         return j
 
     def submit_model3d(self, character: str, engine: str = "pixal3d", quality: str = "game",
-                       src: str = "tpose", redo_pose: bool = False, seed: int | None = None,
-                       views: str = "front") -> GenJob:
+                       src: str = "tpose", redo_pose: bool = False, seed: int | None = None) -> GenJob:
         char = self.lib.get_character(character)
         if not char:
             raise ValueError("Chưa có nhân vật này")
@@ -358,16 +356,12 @@ class GenQueue:
             raise ValueError("Mức chất lượng không hợp lệ")
         if src not in model3d.SOURCES:
             raise ValueError("Ảnh đầu vào không hợp lệ")
-        if views not in model3d.VIEWSETS:
-            raise ValueError("Bộ góc nhìn không hợp lệ")
         if char.get("kind") == "item":           # vật phẩm (vũ khí...): dựng thẳng từ ảnh gốc
-            src, views = "source", "front"
-        if engine != "pixal3d":                   # TRELLIS.2 chỉ nhận một ảnh
-            views = "front"
+            src = "source"
         j = GenJob(id=uuid.uuid4().hex[:10], character=character, action="model3d", view="front view",
                    style=char.get("style", "hd"), subject=char.get("subject", ""),
                    seed=seed if seed is not None else int(time.time() * 1000) % 2**31,
-                   kind="model3d", loop=False, engine=engine, quality=quality, src=src, views=views,
+                   kind="model3d", loop=False, engine=engine, quality=quality, src=src,
                    custom_motion="redo" if (redo_pose and src != "source") else "")
         with self.lock:
             self.jobs[j.id] = j
@@ -901,48 +895,21 @@ class GenQueue:
         j.status, j.finished, j.position = "done", time.time(), None
 
     def _run_model3d(self, j: GenJob, c: ComfyClient) -> None:
-        """Ảnh -> (vẽ dáng chữ T/A, mặt bên, mặt sau nếu chọn) -> Pixal3D/TRELLIS.2 -> chỉnh màu -> model.glb"""
-        from PIL import Image, ImageOps
+        """Ảnh -> (vẽ dáng chữ T/A nhìn thẳng) -> Pixal3D/TRELLIS.2 -> dựng thẳng, chỉnh màu -> model.glb"""
         d = self.result_dir(j)
         d.mkdir(parents=True, exist_ok=True)
         cd = self.lib.char_dir(j.character)
         src = cd / "source.png"
-        backdrop = post.pick_backdrop(src)
-        redo = j.custom_motion == "redo"
         front = src
         if j.src in ("tpose", "apose"):
-            front = pose3d_path(cd, j.src, "front")
-            if redo or not front.is_file():
+            front = pose3d_path(cd, j.src)
+            if j.custom_motion == "redo" or not front.is_file():
                 self._make_pose(j, c, j.seed, backup=True, out=front,
-                                prompt=model3d.pose3d_prompt(j.src, "front", j.style, backdrop))
+                                prompt=model3d.pose3d_prompt(j.src, j.style, post.pick_backdrop(src)))
                 self._set_status(j, "submitting")
-        extra: dict[str, bytes] = {}
-        if j.views == "four":
-            # mặt bên (quay phải) và mặt sau vẽ từ ảnh mặt trước; mặt bên kia lấy bằng cách lật ngang
-            for side in ("side", "back"):
-                p = pose3d_path(cd, j.src if j.src != "source" else "source", side)
-                if redo or not p.is_file():
-                    self._make_pose(j, c, j.seed + 17, backup=True, out=p, src_path=front,
-                                    prompt=model3d.pose3d_prompt(j.src if j.src != "source" else "tpose", side,
-                                                                 j.style, backdrop))
-                    self._set_status(j, "submitting")
-                extra[side] = p.read_bytes()
         prepared = model3d.prepare_image(front.read_bytes(), j.style)
         (d / "input.png").write_bytes(prepared)
-        outputs = {"input": "input.png"}
-        uploads: dict[str, str] = {}
-        if extra:
-            side_img = Image.open(io.BytesIO(extra["side"]))
-            mirrored = io.BytesIO()
-            ImageOps.mirror(side_img).save(mirrored, "PNG")
-            # quay phải = camera bên phải nhân vật ("right"); lật ngang = bên trái ("left")
-            for key, raw, name in (("right", extra["side"], "input_side.png"), ("left", mirrored.getvalue(), None),
-                                   ("back", extra["back"], "input_back.png")):
-                img = model3d.prepare_image(raw, j.style)
-                if name:
-                    (d / name).write_bytes(img)
-                    outputs[key] = name
-                uploads[key] = c.upload_image(img, f"{j.character}_3d_{key}.png")
+        outputs: dict = {"input": "input.png"}
         j.outputs = dict(outputs)
         files, missing = model3d.pick_files(j.engine, c.model_options(
             [model3d.FILES[k][0] for k in model3d.needed_files(j.engine)]))
@@ -953,7 +920,7 @@ class GenQueue:
         is_item = (self.lib.get_character(j.character) or {}).get("kind") == "item"
         image = c.upload_image(prepared, f"{j.character}_3d.png")
         g = model3d.build(image=image, engine=j.engine, quality=j.quality, seed=j.seed, files=files,
-                          prefix=f"sprite_studio/{j.character}/3d_{j.id}", views=uploads or None, matte=not is_item)
+                          prefix=f"sprite_studio/{j.character}/3d_{j.id}", matte=not is_item)
         h = self._wait(j, c, g)
         self._set_status(j, "saving")
         refs = model3d.glb_refs(h)
@@ -962,11 +929,20 @@ class GenQueue:
         r = refs[-1]
         data = c.view(r["filename"], r.get("subfolder", ""), r.get("type", "output"))
         (d / "model_raw.glb").write_bytes(data)
+        errors = []
+        if not is_item:   # dựng từ một ảnh hay bị ngả người theo góc camera: xoay cho đứng thẳng
+            try:
+                data, fwd, side = glb.upright(data)
+                outputs["lean"] = [round(fwd, 1), round(side, 1)]
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"dựng thẳng: {e}")
         try:   # màu texture nướng từ voxel thường nhạt: kéo về giống ảnh gốc
             data = glb.recolor(data, front.read_bytes(), model3d.COLOR_MATCH)
             outputs["recolored"] = True
-        except Exception as e:  # noqa: BLE001 - chỉnh màu hỏng thì vẫn giữ model gốc
-            outputs["post_error"] = str(e)
+        except Exception as e:  # noqa: BLE001 - chỉnh màu hỏng thì vẫn giữ model
+            errors.append(f"chỉnh màu: {e}")
+        if errors:
+            outputs["post_error"] = "; ".join(errors)
         (d / "model.glb").write_bytes(data)
         j.outputs = {**outputs, "model": "model.glb", "raw": "model_raw.glb", "bytes": len(data)}
         j.status, j.finished, j.position = "done", time.time(), None

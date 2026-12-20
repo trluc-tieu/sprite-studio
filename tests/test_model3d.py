@@ -6,6 +6,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -25,12 +26,11 @@ def png(w, h, color=(200, 50, 50, 255), mode="RGBA"):
 
 @pytest.mark.parametrize("engine", list(model3d.ENGINES))
 @pytest.mark.parametrize("quality", list(model3d.QUALITIES))
-@pytest.mark.parametrize("multi", [False, True])
-def test_graph_links_are_valid(engine, quality, multi):
+@pytest.mark.parametrize("matte", [False, True])
+def test_graph_links_are_valid(engine, quality, matte):
     files = {k: model3d.FILES[k][2] for k in model3d.FILES}
-    views = {"left": "l.png", "back": "b.png", "right": "r.png"} if multi else None
     g = model3d.build(image="sprite_studio/a.png", engine=engine, quality=quality, seed=5, prefix="sprite_studio/a/3d_x",
-                      files=files, views=views if engine == "pixal3d" else None, matte=multi)
+                      files=files, matte=matte)
     for nid, n in g.items():
         for key, v in n["inputs"].items():
             if isinstance(v, list):
@@ -46,12 +46,9 @@ def test_graph_links_are_valid(engine, quality, multi):
     assert used == set(g)
     assert g["38"]["class_type"] == "SaveGLB" and g["38"]["inputs"]["filename_prefix"] == "sprite_studio/a/3d_x"
     assert g["6"]["inputs"]["unet_name"] == files[engine]
-    if engine == "pixal3d":   # nhiều góc, camera ngang tầm mắt: model đứng thẳng
-        cond = g["7"]
-        assert cond["class_type"] == "Pixal3DMultiViewConditioning" and cond["inputs"]["front"] == ["4", 0]
-        assert {"left", "back", "right"} <= set(cond["inputs"]) if multi else "back" not in cond["inputs"]
-    assert not any(n["class_type"].startswith("MoGe") for n in g.values())
-    assert ("metallic" in g["36"]["inputs"]) == (not multi)
+    assert ("8" in g) == (engine == "pixal3d")      # MoGe chỉ cần cho Pixal3D
+    assert g["7"]["class_type"] == ("Pixal3DConditioning" if engine == "pixal3d" else "Trellis2Conditioning")
+    assert ("metallic" in g["36"]["inputs"]) == (not matte)
     assert g["30"]["inputs"]["target_face_count"] == model3d.QUALITIES[quality]["faces"]
     assert g["29"]["inputs"]["sign_mode"] == "solid" and "sign_mode.fill" in g["29"]["inputs"]
 
@@ -61,6 +58,7 @@ def test_pick_files_by_keyword():
         "UNETLoader": ["wan.gguf", "3d/Pixal3D_int8.safetensors", "trellis_2_int8_convrot.safetensors"],
         "VAELoader": ["ae.safetensors", "trellis_2_shape_vae_bf16.safetensors", "my_texture_vae.safetensors"],
         "CLIPVisionLoader": ["dino_v3_vit_l.safetensors"],
+        "LoadMoGeModel": ["moge_2_vitl_normal_fp16.safetensors"],
         "LoadBackgroundRemovalModel": ["birefnet.safetensors"],
     }
     files, missing = model3d.pick_files("pixal3d", options)
@@ -183,8 +181,8 @@ def test_model3d_flow_item_and_apose(tmp_path, comfy):
     q.lib.save_character("Kiếm Lửa", "a flaming sword", "pixel", png(16, 48), kind="item")
     q.lib.save_character("Hiệp Sĩ", "a knight", "hd", png(64, 96))
 
-    j = q.submit_model3d("kiem_lua", "pixal3d", "game", src="tpose", views="four")
-    assert j.src == "source" and j.views == "front"     # vật phẩm: luôn dùng ảnh gốc, một góc
+    j = q.submit_model3d("kiem_lua", "pixal3d", "game", src="tpose")
+    assert j.src == "source"                              # vật phẩm: luôn dùng ảnh gốc
     wait_done(q, j)
     d = q.result_dir(j)
     assert (d / "model_raw.glb").read_bytes() == GLB
@@ -192,11 +190,10 @@ def test_model3d_flow_item_and_apose(tmp_path, comfy):
     assert Image.open(d / "input.png").size == (1024, 1024)
     assert j.outputs["model"] == "model.glb"
     p = FakeComfy.prompts[j.prompt_id]
-    assert any(n["class_type"] == "Pixal3DMultiViewConditioning" for n in p.values())
+    assert any(n["class_type"] == "Pixal3DConditioning" for n in p.values())
     assert "metallic" in p["36"]["inputs"]               # vũ khí giữ ánh kim loại
 
-    k = q.submit_model3d("hiep_si", "trellis2", "game", src="apose", views="four")
-    assert k.views == "front"                             # TRELLIS.2 chỉ một ảnh
+    k = q.submit_model3d("hiep_si", "trellis2", "game", src="apose")
     wait_done(q, k)
     assert pose3d_path(q.lib.char_dir("hiep_si"), "apose").is_file()
     assert (q.result_dir(k) / "model.glb").is_file()
@@ -206,17 +203,10 @@ def test_model3d_flow_item_and_apose(tmp_path, comfy):
     k2 = q.submit_model3d("hiep_si", "trellis2", "game", src="apose")    # dùng lại dáng chữ A đã có
     wait_done(q, k2)
     assert len(FakeComfy.prompts) == n_prompts + 1
-    # 4 góc: vẽ chữ T mặt trước, mặt bên, mặt sau (3 lượt klein) rồi dựng
-    n_prompts = len(FakeComfy.prompts)
-    m = q.submit_model3d("hiep_si", "pixal3d", "game", src="tpose", views="four")
+    m = q.submit_model3d("hiep_si", "pixal3d", "game", src="tpose")
     wait_done(q, m)
-    assert len(FakeComfy.prompts) == n_prompts + 4
-    cd = q.lib.char_dir("hiep_si")
-    assert all(pose3d_path(cd, "tpose", s).is_file() for s in ("front", "side", "back"))
-    cond = next(n for n in FakeComfy.prompts[m.prompt_id].values() if n["class_type"] == "Pixal3DMultiViewConditioning")
-    assert {"front", "left", "right", "back"} <= set(cond["inputs"])
+    assert pose3d_path(q.lib.char_dir("hiep_si"), "tpose").is_file()
     assert "metallic" not in FakeComfy.prompts[m.prompt_id]["36"]["inputs"]   # nhân vật: vải không ánh kim
-    assert m.outputs["back"] == "input_back.png" and (q.result_dir(m) / "input_side.png").is_file()
     with pytest.raises(ValueError):
         q.submit_model3d("hiep_si", "nope")
 
@@ -243,7 +233,7 @@ def test_api_model3d_limits(tmp_path, monkeypatch):
     assert not o["blocked"] and "Colab" in o["message"]
     assert c.post("/api/characters/hiep_si/model3d", json={"quality": "detail"}).status_code == 400
     assert c.post("/api/characters/hiep_si/model3d", json={"quality": "game"}).status_code == 200
-    assert submitted[-1] == ("hiep_si", "pixal3d", "game", "tpose", False, None, "front")
+    assert submitted[-1] == ("hiep_si", "pixal3d", "game", "tpose", False, None)
     monkeypatch.setattr(main, "_cached_scan", fake_scan(6))
     o = c.get("/api/model3d/options").json()
     assert o["blocked"] and "Colab" in o["message"]
@@ -293,3 +283,24 @@ def test_glb_recolor_pulls_texture_toward_reference():
     # vị trí đỉnh giữ nguyên
     pv = gltf["bufferViews"][0]
     assert binary[pv["byteOffset"]: pv["byteOffset"] + 36] == glb.read(washed)[1][:36]
+
+
+def test_upright_fixes_forward_lean():
+    """Hình người (thân + đầu) ngả trước 17 độ như Pixal3D dựng từ một ảnh: dựng thẳng lại, giữ chân trên đất."""
+    import struct as st
+    trimesh = pytest.importorskip("trimesh")
+    body = trimesh.creation.cylinder(radius=0.15, height=1.0, sections=24)
+    body.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))   # trục Y
+    head = trimesh.creation.icosphere(radius=0.2)
+    head.apply_translation([0, 0.65, 0])
+    m = trimesh.util.concatenate([body, head])
+    m.apply_transform(trimesh.transformations.rotation_matrix(np.radians(17), [1, 0, 0]))  # đầu chúi về +Z
+    data = m.export(file_type="glb")
+    out, fwd, side = glb.upright(data)
+    assert 13 < fwd < 21 and abs(side) < 2
+    gltf, binary = glb.read(out)
+    v = glb._accessor_array(gltf, binary, gltf["meshes"][0]["primitives"][0]["attributes"]["POSITION"])[0]
+    f2, s2 = glb.lean_angles(v)
+    assert abs(f2) < 2 and abs(s2) < 2
+    # lệch nhỏ thì để nguyên
+    assert glb.upright(out)[0] == out

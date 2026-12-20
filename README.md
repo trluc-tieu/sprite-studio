@@ -16,7 +16,7 @@ Gồm ba trang:
   (←/→ đi, Shift chạy, W nhảy, J tấn công, K phép, H bị đánh, L gục).
 - **Model 3D** (`/model3d`): dựng model 3D (.glb có màu) từ ảnh nhân vật hoặc vật phẩm bằng Pixal3D / TRELLIS.2
   có sẵn trong ComfyUI, để sau này gắn xương và đổi vũ khí trong game 3D (Godot). Nhân vật nên để AI vẽ lại dáng chữ T,
-  nhìn thẳng, tay không (có thể thêm mặt bên, mặt sau do AI vẽ); màu texture tự chỉnh theo ảnh gốc;
+  nhìn thẳng, tay không; model tự dựng thẳng người và chỉnh màu theo ảnh gốc;
   vũ khí dựng thành model riêng. Mức chất lượng mở theo VRAM: từ 8 GB (nhẹ cho game),
   11 GB (vừa), 16 GB (chi tiết, ví dụ trên Colab). Cần chọn nhóm "Model 3D" ở trang Thiết lập để tải mô hình.
 - **Thiết lập** (`/`): kiểm tra máy, báo thiếu, cài bổ sung.
