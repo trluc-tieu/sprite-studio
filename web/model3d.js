@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -22,18 +23,18 @@ const canvas = $("#view");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
 const scene = new THREE.Scene();
+// ánh sáng môi trường trung tính (phòng studio) + một đèn chính nhẹ: màu không bị cháy sáng, bệch
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.9;
 const camera = new THREE.PerspectiveCamera(35, 4 / 3, 0.01, 100);
 camera.position.set(0, 1, 3);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
-scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.6));
-const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+const sun = new THREE.DirectionalLight(0xffffff, 0.9);
 sun.position.set(2, 4, 3);
 scene.add(sun);
-const back = new THREE.DirectionalLight(0xaabbff, 0.6);
-back.position.set(-3, 2, -3);
-scene.add(back);
 const grid = new THREE.GridHelper(4, 20, 0x667085, 0x3a4050);
 scene.add(grid);
 let model = null, home = null;
@@ -66,12 +67,27 @@ function setWire(on) {
   model?.traverse((o) => { if (o.isMesh) [].concat(o.material).forEach((m) => { m.wireframe = on; }); });
 }
 
+// "Màu gốc": thay vật liệu bằng loại không đổ bóng để thấy đúng màu texture
+function setUnlit(on) {
+  model?.traverse((o) => {
+    if (!o.isMesh) return;
+    if (!o.userData.pbr) {
+      o.userData.pbr = o.material;
+      const m = o.material;
+      o.userData.flat = new THREE.MeshBasicMaterial({ map: m.map || null, color: m.map ? 0xffffff : m.color, vertexColors: !!m.vertexColors });
+    }
+    o.material = on ? o.userData.flat : o.userData.pbr;
+  });
+  setWire($("#wire").checked);
+}
+
 async function showModel(j) {
   shownJob = j.id;
   renderJobs();
   $("#view-empty").hidden = false;
   $("#view-empty").textContent = "Đang tải model…";
-  const url = `/api/gen/jobs/${j.id}/file/model.glb`;
+  const raw = $("#raw").checked && j.outputs.raw;
+  const url = `/api/gen/jobs/${j.id}/file/${raw ? "model_raw.glb" : "model.glb"}`;
   try {
     const gltf = await new GLTFLoader().loadAsync(url);
     if (shownJob !== j.id) return;
@@ -89,7 +105,7 @@ async function showModel(j) {
     root.add(obj);
     scene.add(root);
     model = root;
-    setWire($("#wire").checked);
+    setUnlit($("#unlit").checked);
     let tris = 0, verts = 0;
     obj.traverse((o) => {
       if (o.isMesh && o.geometry) {
@@ -115,6 +131,8 @@ async function showModel(j) {
 }
 
 $("#wire").addEventListener("change", (e) => setWire(e.target.checked));
+$("#unlit").addEventListener("change", (e) => setUnlit(e.target.checked));
+$("#raw").addEventListener("change", () => { const j = jobs.find((x) => x.id === shownJob); if (j) showModel(j); });
 $("#grid").addEventListener("change", (e) => { grid.visible = e.target.checked; });
 $("#reset-cam").addEventListener("click", () => { if (model) model.rotation.y = 0; fitCamera(); });
 
@@ -134,7 +152,8 @@ async function loadOptions() {
   fillSelect($("#engine"), opts.engines, "pixal3d");
   fillSelect($("#quality"), opts.qualities.map((q) => ({ key: q.key,
     label: q.allowed ? q.label : `${q.label} · cần ${q.min_vram} GB VRAM`, disabled: !q.allowed })), "game");
-  fillSelect($("#src"), opts.sources, "apose");
+  fillSelect($("#src"), opts.sources, "tpose");
+  fillSelect($("#views"), opts.viewsets, "front");
   const notes = [];
   if (opts.message) notes.push(esc(opts.message));
   if (!opts.models_ready && opts.missing_models.length) {
@@ -172,8 +191,7 @@ async function pickChar(slug) {
   if (!current) return;
   localStorage.setItem("m3char", slug);
   const item = current.kind === "item";
-  $("#src-wrap").hidden = item;
-  $("#redo-wrap").hidden = item || $("#src").value !== "apose";
+  syncForm();
   shownJob = null;
   await renderSrc();
   await refreshJobs();
@@ -188,14 +206,23 @@ async function pickChar(slug) {
   }
 }
 
+function syncForm() {
+  const item = current?.kind === "item";
+  $("#src-wrap").hidden = item;
+  $("#views-wrap").hidden = item || $("#engine").value !== "pixal3d";
+  $("#redo-wrap").hidden = item || ($("#src").value === "source" && $("#views").value === "front");
+}
+
+const POSE_NAME = { tpose: "Chữ T", apose: "Chữ A", source: "Ảnh gốc" };
+const SIDE_NAME = { front: "trước", side: "bên", back: "sau" };
+
 async function renderSrc() {
-  const s = current.slug;
-  let html = `<figure><img src="/api/characters/${encodeURIComponent(s)}/image?v=${imgVer}" alt=""><figcaption>Ảnh gốc</figcaption></figure>`;
+  const s = encodeURIComponent(current.slug);
+  let html = `<figure><img src="/api/characters/${s}/image?v=${imgVer}" alt=""><figcaption>Ảnh gốc</figcaption></figure>`;
   if (current.kind !== "item") {
-    const r = await fetch(`/api/characters/${encodeURIComponent(s)}/apose?v=${imgVer}`).catch(() => null);
-    if (r && r.ok) {
-      html += `<figure><img src="/api/characters/${encodeURIComponent(s)}/apose?v=${imgVer}" alt=""><figcaption>Dáng chữ A</figcaption></figure>`;
-    }
+    const list = await api(`/api/characters/${s}/pose3d`).catch(() => []);
+    html += list.map((p) => `<figure><img src="/api/characters/${s}/pose3d/${p.pose}/${p.side}?v=${imgVer}" alt="">
+      <figcaption>${esc(POSE_NAME[p.pose])} · ${esc(SIDE_NAME[p.side])}</figcaption></figure>`).join("");
   }
   $("#src-imgs").innerHTML = html;
 }
@@ -233,7 +260,7 @@ function renderJobs() {
     else acts.push(`<button class="small" data-act="del" data-id="${j.id}">Xoá</button>`);
     return `<li class="${j.id === shownJob ? "sel" : ""}">${thumb}<div>
       <div class="st"><b>${esc(st)}</b> · ${esc(engine[j.engine] || j.engine)} · ${esc(qual[j.quality] || j.quality)}</div>
-      <div class="sub">${when}${j.src === "apose" ? " · dáng chữ A" : ""}</div>
+      <div class="sub">${when}${j.src && j.src !== "source" ? " · dáng " + esc(POSE_NAME[j.src] || j.src).toLowerCase() : ""}${j.views === "four" ? " · 4 góc" : ""}</div>
       ${j.error ? `<div class="error sub">${esc(j.error)}</div>` : ""}
       <div class="acts">${acts.join("")}</div></div></li>`;
   }).join("");
@@ -257,7 +284,7 @@ $("#jobs").addEventListener("click", async (e) => {
 });
 
 $("#char-select").addEventListener("change", (e) => pickChar(e.target.value));
-$("#src").addEventListener("change", () => { $("#redo-wrap").hidden = current?.kind === "item" || $("#src").value !== "apose"; });
+["#src", "#views", "#engine"].forEach((id) => $(id).addEventListener("change", syncForm));
 
 $("#go").addEventListener("click", async () => {
   if (!current) return;
@@ -268,7 +295,7 @@ $("#go").addEventListener("click", async () => {
     await api(`/api/characters/${encodeURIComponent(current.slug)}/model3d`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ engine: $("#engine").value, quality: $("#quality").value, src: $("#src").value,
-        redo_pose: $("#redo").checked }),
+        redo_pose: $("#redo").checked, views: $("#views").value }),
     });
     $("#redo").checked = false;
     $("#go-msg").textContent = "Đã xếp hàng. Mỗi model mất vài phút, xong sẽ tự hiện bên phải.";
