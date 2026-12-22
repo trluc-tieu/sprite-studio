@@ -218,59 +218,86 @@ def upright(data: bytes, min_deg: float = 2.0, max_deg: float = 35.0) -> tuple[b
     return write(gltf, bytes(buf)), fwd, side
 
 
-def _spine_offsets(v: np.ndarray, n: int = 48) -> tuple[np.ndarray, np.ndarray]:
-    """Độ lệch trước/sau (Z) của từng lát cắt ngang phần thân dưới cổ so với cổ.
-    Pixal3D đoán bề dày từ ảnh mặt trước nên váy/thân hay bị dựng thành hình nêm chìa ra sau,
-    nhìn ngang như người đứng xiên. Cổ = lát mỏng nhất (theo Z) trong khoảng 40–80% chiều cao."""
+
+def _depth_scales(v: np.ndarray, n: int = 48, max_front: float = 2.0):
+    """Hệ số co giãn trước/sau (Z) cho từng lát cắt ngang dưới cổ.
+    Pixal3D đoán bề dày từ ảnh mặt trước nên váy/thân hay thành hình nêm: mặt trước phẳng đứng,
+    mặt sau chìa xa ra sau, nhìn ngang như người đứng xiên. Trục = tâm trước/sau của cổ (lát mỏng nhất
+    trong 40–80% chiều cao); mỗi lát được co/giãn để phần trước và phần sau trục dài bằng nhau.
+    Không dời lát nào nên bàn chân vẫn nằm dưới đầu. Trả về (tâm lát, hệ số sau, hệ số trước, trục)."""
     y = v[:, 1]
     lo, hi = float(y.min()), float(y.max())
-    edges = np.linspace(lo, hi, n + 1)
-    centers = (edges[:-1] + edges[1:]) / 2
-    mid = np.full(n, np.nan)
-    depth = np.full(n, np.nan)
-    k = np.clip(((y - lo) / max(hi - lo, 1e-9) * n).astype(int), 0, n - 1)
+    h = max(hi - lo, 1e-9)
+    centers = lo + (np.arange(n) + 0.5) * h / n
+    k = np.clip(((y - lo) / h * n).astype(int), 0, n - 1)
+    zmin = np.full(n, np.nan)
+    zmax = np.full(n, np.nan)
     for i in range(n):
         z = v[k == i, 2]
         if len(z):
-            mid[i] = (z.min() + z.max()) / 2
-            depth[i] = z.max() - z.min()
-    ok = ~np.isnan(mid)
+            zmin[i], zmax[i] = z.min(), z.max()
+    ok = ~np.isnan(zmin)
     if ok.sum() < 4:
-        return centers, np.zeros(n)
-    mid = np.interp(centers, centers[ok], mid[ok])
-    depth = np.interp(centers, centers[ok], depth[ok])
-    r = (centers - lo) / max(hi - lo, 1e-9)
+        return centers, np.ones(n), np.ones(n), 0.0
+    zmin = np.interp(centers, centers[ok], zmin[ok])
+    zmax = np.interp(centers, centers[ok], zmax[ok])
+    r = (centers - lo) / h
     band = np.where((r > 0.4) & (r < 0.8))[0]
-    neck = int(band[np.argmin(depth[band])])
-    off = mid - mid[neck]
-    off[neck:] = 0
-    g = np.exp(-0.5 * (np.arange(-6, 7) / 2.5) ** 2)
-    off = np.convolve(np.pad(off, 6, mode="edge"), g / g.sum(), "valid")
-    off[neck:] = 0
-    return centers, off
+    neck = int(band[np.argmin((zmax - zmin)[band])])
+    axis = float((zmin[neck] + zmax[neck]) / 2)
+    front = np.maximum(zmax - axis, 1e-4)
+    back = np.maximum(axis - zmin, 1e-4)
+    half = (front + back) / 2
+    g = np.exp(-0.5 * (np.arange(-5, 6) / 2.0) ** 2)
+    g /= g.sum()
+
+    def smooth(a):
+        a[neck:] = 1.0
+        a = np.convolve(np.pad(a, 5, mode="edge"), g, "valid")
+        a[neck:] = 1.0
+        return a
+
+    return centers, smooth(np.minimum(1.0, half / back)), smooth(np.clip(half / front, 1.0, max_front)), axis
 
 
-def straighten(data: bytes, min_shift: float = 0.01) -> tuple[bytes, float]:
-    """Nắn thân dưới cổ cho thẳng dưới đầu: dời mỗi lát cắt ngang theo Z để tâm trước/sau của nó
-    thẳng hàng với cổ. Đầu giữ nguyên, nhìn thẳng không đổi. Trả về (glb, độ dời lớn nhất / chiều cao)."""
+def straighten(data: bytes, min_change: float = 0.05) -> tuple[bytes, float]:
+    """Nắn thân hình nêm dưới cổ cho cân trước/sau quanh trục cổ (xem _depth_scales). Đầu giữ nguyên,
+    nhìn thẳng không đổi. Trả về (glb, mức co/giãn lớn nhất, 0 = không đổi)."""
     gltf, binary = read(data)
     prims = [p for m in gltf.get("meshes", []) for p in m.get("primitives", [])]
     pos_ids = sorted({p["attributes"]["POSITION"] for p in prims if "POSITION" in p.get("attributes", {})})
     if not pos_ids:
         return data, 0.0
     allv = np.concatenate([_accessor_array(gltf, binary, i)[0][:, :3] for i in pos_ids])
-    centers, off = _spine_offsets(allv)
-    h = float(np.ptp(allv[:, 1])) or 1.0
-    worst = float(np.abs(off).max()) / h
-    if worst < min_shift:
-        return data, worst
+    centers, sb, sf, axis = _depth_scales(allv)
+    change = float(max(1 - sb.min(), sf.max() - 1))
+    if change < min_change:
+        return data, change
     buf = bytearray(binary)
-    for idx in pos_ids:
-        arr, view, o = _accessor_array(gltf, binary, idx)
-        arr[:, 2] -= np.interp(arr[:, 1], centers, off)
+
+    def put(idx, arr):
+        _, view, o = _accessor_array(gltf, binary, idx)
         start = gltf["bufferViews"][view].get("byteOffset", 0) + o
         buf[start: start + arr.nbytes] = arr.astype(np.float32).tobytes()
-        acc = gltf["accessors"][idx]
-        acc["min"] = arr[:, :3].min(0).tolist()
-        acc["max"] = arr[:, :3].max(0).tolist()
-    return write(gltf, bytes(buf)), worst
+
+    done = set()
+    for p in prims:
+        attrs = p.get("attributes", {})
+        if "POSITION" not in attrs or attrs["POSITION"] in done:
+            continue
+        done.add(attrs["POSITION"])
+        pos = _accessor_array(gltf, binary, attrs["POSITION"])[0]
+        behind = pos[:, 2] < axis
+        scale = np.where(behind, np.interp(pos[:, 1], centers, sb), np.interp(pos[:, 1], centers, sf))
+        pos[:, 2] = axis + (pos[:, 2] - axis) * scale
+        put(attrs["POSITION"], pos)
+        acc = gltf["accessors"][attrs["POSITION"]]
+        acc["min"] = pos[:, :3].min(0).tolist()
+        acc["max"] = pos[:, :3].max(0).tolist()
+        if "NORMAL" in attrs:   # co giãn theo Z: pháp tuyến nhân nghịch đảo rồi chuẩn hoá lại
+            nrm = _accessor_array(gltf, binary, attrs["NORMAL"])[0]
+            if len(nrm) == len(scale):
+                nrm[:, 2] /= scale
+                nrm[:, :3] /= np.maximum(np.linalg.norm(nrm[:, :3], axis=1, keepdims=True), 1e-8)
+                put(attrs["NORMAL"], nrm)
+    return write(gltf, bytes(buf)), change
