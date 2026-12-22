@@ -46,7 +46,9 @@ def test_graph_links_are_valid(engine, quality, matte):
     assert used == set(g)
     assert g["38"]["class_type"] == "SaveGLB" and g["38"]["inputs"]["filename_prefix"] == "sprite_studio/a/3d_x"
     assert g["6"]["inputs"]["unet_name"] == files[engine]
-    assert ("8" in g) == (engine == "pixal3d")      # MoGe chỉ cần cho Pixal3D
+    assert not any(n["class_type"].startswith("MoGe") for n in g.values())   # FOV cố định, không đoán phối cảnh
+    if engine == "pixal3d":
+        assert g["7"]["inputs"]["camera_angle_x"] == model3d.PIXAL_FOV
     assert g["7"]["class_type"] == ("Pixal3DConditioning" if engine == "pixal3d" else "Trellis2Conditioning")
     assert ("metallic" in g["36"]["inputs"]) == (not matte)
     assert g["30"]["inputs"]["target_face_count"] == model3d.QUALITIES[quality]["faces"]
@@ -233,7 +235,7 @@ def test_api_model3d_limits(tmp_path, monkeypatch):
     assert not o["blocked"] and "Colab" in o["message"]
     assert c.post("/api/characters/hiep_si/model3d", json={"quality": "detail"}).status_code == 400
     assert c.post("/api/characters/hiep_si/model3d", json={"quality": "game"}).status_code == 200
-    assert submitted[-1] == ("hiep_si", "pixal3d", "game", "tpose", False, None)
+    assert submitted[-1] == ("hiep_si", "pixal3d", "game", "source", False, None)
     monkeypatch.setattr(main, "_cached_scan", fake_scan(6))
     o = c.get("/api/model3d/options").json()
     assert o["blocked"] and "Colab" in o["message"]

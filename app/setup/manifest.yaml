@@ -280,9 +280,3 @@ groups:
         url: "{hf}/Comfy-Org/Pixal3D/resolve/main/clip_vision/dino_v3_L_naf_fp32.safetensors"
         size_gb: 1.13
         alternatives: [dino_v3_vit_l.safetensors]
-      - id: moge2_3d
-        name: MoGe-2 (ước lượng góc camera cho Pixal3D)
-        folder: geometry_estimation
-        file: moge_2_vitl_normal_fp16.safetensors
-        url: "{hf}/Comfy-Org/MoGe/resolve/main/geometry_estimation/moge_2_vitl_normal_fp16.safetensors"
-        size_gb: 0.66

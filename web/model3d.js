@@ -152,7 +152,7 @@ async function loadOptions() {
   fillSelect($("#engine"), opts.engines, "pixal3d");
   fillSelect($("#quality"), opts.qualities.map((q) => ({ key: q.key,
     label: q.allowed ? q.label : `${q.label} · cần ${q.min_vram} GB VRAM`, disabled: !q.allowed })), "game");
-  fillSelect($("#src"), opts.sources, "tpose");
+  fillSelect($("#src"), opts.sources, "source");
   const notes = [];
   if (opts.message) notes.push(esc(opts.message));
   if (!opts.models_ready && opts.missing_models.length) {

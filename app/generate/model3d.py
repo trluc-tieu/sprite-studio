@@ -27,14 +27,17 @@ MIN_VRAM = min(q["min_vram"] for q in QUALITIES.values())
 # Ảnh đầu vào: AI vẽ lại dáng chuẩn để gắn xương (nhìn thẳng, tay không), hoặc giữ ảnh gốc.
 # Chữ T tách hẳn tay và tay áo khỏi thân (áo tay rộng không bị dính vào người khi dựng 3D).
 SOURCES = {
-    "tpose": "Vẽ lại dáng chữ T, nhìn thẳng, tay không (khuyên dùng, tay áo không dính thân)",
-    "apose": "Vẽ lại dáng chữ A, nhìn thẳng, tay không",
-    "source": "Ảnh gốc",
+    "source": "Ảnh gốc (giống ảnh nhất; nên dùng khi ảnh đã nhìn thẳng, tay tách thân)",
+    "tpose": "AI vẽ lại dáng chữ T, tay không (khi ảnh gốc tay sát người; mặt có thể khác ảnh)",
+    "apose": "AI vẽ lại dáng chữ A, tay không",
 }
 
-# Pixal3D dựng từ một ảnh mặt trước (MoGe-2 ước góc camera) cho mặt và trang phục bám sát ảnh nhất.
+# Pixal3D dựng từ một ảnh mặt trước cho mặt và trang phục bám sát ảnh nhất.
+# Góc camera (FOV) cố định nhỏ: tranh vẽ nhân vật gần như nhìn thẳng, không phối cảnh. Để MoGe-2 ước FOV thì
+# nó đoán phối cảnh rộng, model bị cong người (đầu ngả ra sau, váy chìa ra trước) mà xoay cũng không thẳng được.
+PIXAL_FOV = 20.0
 # Đã thử thêm mặt bên/sau do AI vẽ: AI vẽ tay và dáng không khớp mặt trước nên model hỏng (mảng dẹt, mặt méo).
-# Model một ảnh hay bị ngả người theo góc camera: sau khi dựng, glb.upright() dựng thẳng lại.
+# Còn ngả người chút ít thì glb.upright() dựng thẳng lại sau khi dựng.
 # mức kéo màu texture về giống ảnh gốc (0 = giữ nguyên, 1 = khớp hẳn)
 COLOR_MATCH = 0.6
 
@@ -45,15 +48,12 @@ FILES = {
     "shape_vae": ("VAELoader", "vae_name", "trellis_2_shape_vae_bf16.safetensors", ("shape_vae",)),
     "texture_vae": ("VAELoader", "vae_name", "trellis_2_texture_vae_bf16.safetensors", ("texture_vae",)),
     "dino": ("CLIPVisionLoader", "clip_name", "dino_v3_L_naf_fp32.safetensors", ("dino_v3", "dinov3")),
-    "moge": ("LoadMoGeModel", "model_name", "moge_2_vitl_normal_fp16.safetensors", ("moge_2", "moge2", "moge")),
     "birefnet": ("LoadBackgroundRemovalModel", "bg_removal_name", "birefnet.safetensors", ("birefnet",)),
 }
 
 
 def needed_files(engine: str) -> list[str]:
     keys = [engine, "shape_vae", "texture_vae", "dino", "birefnet"]
-    if engine == "pixal3d":
-        keys.append("moge")
     return keys
 
 
@@ -133,15 +133,9 @@ def build(*, image: str, engine: str, quality: str, seed: int, prefix: str, file
         "16": {"class_type": "VAELoader", "inputs": {"vae_name": files["shape_vae"]}},
         "17": {"class_type": "VAELoader", "inputs": {"vae_name": files["texture_vae"]}},
     }
-    if engine == "pixal3d":   # Pixal3D cần góc nhìn camera: MoGe-2 ước lượng từ ảnh
-        g["8"] = {"class_type": "LoadMoGeModel", "inputs": {"model_name": files["moge"]}}
-        g["9"] = {"class_type": "MoGeInference", "inputs": {
-            "moge_model": ["8", 0], "image": ["4", 0], "resolution_level": 9, "fov_x_degrees": 0.0,
-            "batch_size": 4, "force_projection": True, "apply_mask": True, "refine_steps": 3}}
-        g["10"] = {"class_type": "MoGeGeometryToFOV", "inputs": {
-            "moge_geometry": ["9", 0], "axis": "horizontal", "unit": "degrees"}}
+    if engine == "pixal3d":
         g["7"] = {"class_type": "Pixal3DConditioning", "inputs": {
-            "clip_vision_model": ["5", 0], "image": ["4", 0], "camera_angle_x": ["10", 0]}}
+            "clip_vision_model": ["5", 0], "image": ["4", 0], "camera_angle_x": PIXAL_FOV}}
     else:
         g["7"] = {"class_type": "Trellis2Conditioning", "inputs": {"clip_vision_model": ["5", 0], "image": ["4", 0]}}
     g.update({

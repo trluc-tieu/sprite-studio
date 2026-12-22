@@ -346,7 +346,7 @@ class GenQueue:
         return j
 
     def submit_model3d(self, character: str, engine: str = "pixal3d", quality: str = "game",
-                       src: str = "tpose", redo_pose: bool = False, seed: int | None = None) -> GenJob:
+                       src: str = "source", redo_pose: bool = False, seed: int | None = None) -> GenJob:
         char = self.lib.get_character(character)
         if not char:
             raise ValueError("Chưa có nhân vật này")
