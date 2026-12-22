@@ -82,12 +82,13 @@ function setUnlit(on) {
 }
 
 async function showModel(j) {
+  if (paint.on) stopPaint(false);
   shownJob = j.id;
   renderJobs();
   $("#view-empty").hidden = false;
   $("#view-empty").textContent = "Đang tải model…";
   const raw = $("#raw").checked && j.outputs.raw;
-  const url = `/api/gen/jobs/${j.id}/file/${raw ? "model_raw.glb" : "model.glb"}`;
+  const url = `/api/gen/jobs/${j.id}/file/${raw ? "model_raw.glb" : "model.glb"}?v=${j.outputs.bytes || 0}`;
   try {
     const gltf = await new GLTFLoader().loadAsync(url);
     if (shownJob !== j.id) return;
@@ -125,6 +126,8 @@ async function showModel(j) {
     dl.hidden = false;
     dl.href = url;
     dl.download = `${j.character}_3d_${j.id}.glb`;
+    $("#paint-on").hidden = !!raw;
+    $("#p-reset").hidden = !j.outputs.painted;
   } catch (e) {
     $("#view-empty").textContent = "Không mở được model: " + e.message;
   }
@@ -135,6 +138,173 @@ $("#unlit").addEventListener("change", (e) => setUnlit(e.target.checked));
 $("#raw").addEventListener("change", () => { const j = jobs.find((x) => x.id === shownJob); if (j) showModel(j); });
 $("#grid").addEventListener("change", (e) => { grid.visible = e.target.checked; });
 $("#reset-cam").addEventListener("click", () => { if (model) model.rotation.y = 0; fitCamera(); });
+
+// ---------------- tô sửa texture ----------------
+// Tô thẳng lên texture màu của model: chuột trái tô, chuột phải xoay. Cỡ cọ tính theo điểm ảnh màn hình
+// rồi đổi sang texel theo mật độ texture của tam giác đang trỏ, nên cọ trông đều dù phóng to hay thu nhỏ.
+const paint = { on: false, cvs: null, ctx: null, tex: null, undo: [], dirty: false, down: false, last: null };
+const ray = new THREE.Raycaster();
+
+async function startPaint() {
+  const j = jobs.find((x) => x.id === shownJob);
+  if (!j || !model) return;
+  $("#p-msg").textContent = "Đang mở texture…";
+  try {
+    const r = await fetch(`/api/gen/jobs/${j.id}/texture`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const bmp = await createImageBitmap(await r.blob());
+    const cvs = document.createElement("canvas");
+    cvs.width = bmp.width; cvs.height = bmp.height;
+    const ctx = cvs.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0);
+    const tex = new THREE.CanvasTexture(cvs);
+    tex.flipY = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const m of [o.userData.pbr || o.material, o.userData.flat].filter(Boolean)) {
+        if (m.map) { m.map = tex; m.needsUpdate = true; }
+      }
+    });
+    Object.assign(paint, { on: true, cvs, ctx, tex, undo: [], dirty: false, job: j.id });
+    $("#spin").checked = false;
+    model.rotation.y = 0;
+    controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
+    $("#paint-bar").hidden = false;
+    $("#paint-on").hidden = true;
+    $(".m3-view-wrap").classList.add("painting");
+    $("#p-msg").textContent = "";
+  } catch (e) {
+    $("#p-msg").textContent = "Không mở được texture: " + e.message;
+    $("#paint-bar").hidden = false;
+  }
+}
+
+function stopPaint(reload = true) {
+  if (paint.on && paint.dirty && reload && !confirm("Bỏ các nét tô chưa lưu?")) return false;
+  paint.on = false;
+  paint.down = false;
+  controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+  $("#paint-bar").hidden = true;
+  $(".m3-view-wrap").classList.remove("painting");
+  const j = jobs.find((x) => x.id === shownJob);
+  if (reload && j) showModel(j);
+  return true;
+}
+
+function hitAt(ev) {
+  const r = canvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObject(model, true).find((h) => h.uv && h.face);
+  if (!hit) return null;
+  // mật độ texel quanh điểm trỏ: diện tích tam giác trên texture / trên màn hình
+  const g = hit.object.geometry, uv = g.attributes.uv, f = hit.face;
+  const W = paint.cvs.width, H = paint.cvs.height;
+  const scr = [f.a, f.b, f.c].map((i) => {
+    const p = new THREE.Vector3().fromBufferAttribute(g.attributes.position, i).applyMatrix4(hit.object.matrixWorld).project(camera);
+    return [(p.x + 1) / 2 * r.width, (1 - p.y) / 2 * r.height];
+  });
+  const tx = [f.a, f.b, f.c].map((i) => [uv.getX(i) * W, uv.getY(i) * H]);
+  const area = (q) => Math.abs((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1])) / 2;
+  const ratio = Math.sqrt(area(tx) / Math.max(area(scr), 1e-6));
+  const u = ((hit.uv.x % 1) + 1) % 1, v = ((hit.uv.y % 1) + 1) % 1;
+  return { x: u * W, y: v * H, ratio: Math.min(Math.max(ratio, 0.05), 50) };
+}
+
+function dab(h) {
+  const size = +$("#p-size").value / 2;
+  const rad = Math.max(1, size * h.ratio);
+  const a = +$("#p-alpha").value / 100;
+  const col = $("#p-color").value;
+  const rgb = [1, 3, 5].map((i) => parseInt(col.slice(i, i + 2), 16)).join(",");
+  const grad = paint.ctx.createRadialGradient(h.x, h.y, 0, h.x, h.y, rad);
+  grad.addColorStop(0, `rgba(${rgb},${a})`);
+  grad.addColorStop(0.6, `rgba(${rgb},${a * 0.8})`);
+  grad.addColorStop(1, `rgba(${rgb},0)`);
+  paint.ctx.fillStyle = grad;
+  paint.ctx.beginPath();
+  paint.ctx.arc(h.x, h.y, rad, 0, Math.PI * 2);
+  paint.ctx.fill();
+  paint.tex.needsUpdate = true;
+  paint.dirty = true;
+}
+
+function pickColor(h) {
+  const d = paint.ctx.getImageData(Math.floor(h.x), Math.floor(h.y), 1, 1).data;
+  $("#p-color").value = "#" + [d[0], d[1], d[2]].map((x) => x.toString(16).padStart(2, "0")).join("");
+  $("#p-pick").checked = false;
+}
+
+canvas.addEventListener("pointerdown", (ev) => {
+  if (!paint.on || ev.button !== 0) return;
+  const h = hitAt(ev);
+  if (!h) return;
+  if ($("#p-pick").checked || ev.altKey) { pickColor(h); return; }
+  paint.undo.push(paint.ctx.getImageData(0, 0, paint.cvs.width, paint.cvs.height));
+  if (paint.undo.length > 12) paint.undo.shift();
+  paint.down = true;
+  paint.last = [ev.clientX, ev.clientY];
+  canvas.setPointerCapture(ev.pointerId);
+  dab(h);
+});
+canvas.addEventListener("pointermove", (ev) => {
+  if (!paint.on || !paint.down) return;
+  // nội suy theo màn hình để nét không đứt khi kéo nhanh
+  const [x0, y0] = paint.last;
+  const dist = Math.hypot(ev.clientX - x0, ev.clientY - y0);
+  const step = Math.max(1, +$("#p-size").value / 4);
+  for (let t = step; t <= dist; t += step) {
+    const h = hitAt({ clientX: x0 + (ev.clientX - x0) * t / dist, clientY: y0 + (ev.clientY - y0) * t / dist });
+    if (h) dab(h);
+  }
+  if (dist >= step) paint.last = [ev.clientX, ev.clientY];
+});
+canvas.addEventListener("pointerup", () => { paint.down = false; });
+canvas.addEventListener("pointercancel", () => { paint.down = false; });
+
+$("#paint-on").addEventListener("click", startPaint);
+$("#p-off").addEventListener("click", () => stopPaint(true));
+$("#p-undo").addEventListener("click", () => {
+  const img = paint.undo.pop();
+  if (!img) return;
+  paint.ctx.putImageData(img, 0, 0);
+  paint.tex.needsUpdate = true;
+  paint.dirty = paint.undo.length > 0;
+});
+$("#p-save").addEventListener("click", async () => {
+  if (!paint.on) return;
+  const btn = $("#p-save");
+  btn.disabled = true;
+  $("#p-msg").textContent = "Đang lưu…";
+  try {
+    const blob = await new Promise((ok) => paint.cvs.toBlob(ok, "image/png"));
+    const fd = new FormData();
+    fd.append("image", blob, "texture.png");
+    await api(`/api/gen/jobs/${paint.job}/texture`, { method: "POST", body: fd });
+    paint.dirty = false;
+    paint.undo = [];
+    $("#p-msg").textContent = "Đã lưu vào model.glb";
+    await refreshJobs();
+    $("#p-reset").hidden = false;
+  } catch (e) {
+    $("#p-msg").textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("#p-reset").addEventListener("click", async () => {
+  if (!confirm("Bỏ hết phần đã tô, quay về model tự động?")) return;
+  try {
+    await api(`/api/gen/jobs/${shownJob}/texture/reset`, { method: "POST" });
+    paint.dirty = false;
+    await refreshJobs();
+    stopPaint(true);
+  } catch (e) { $("#p-msg").textContent = e.message; }
+});
+window.addEventListener("beforeunload", (e) => { if (paint.on && paint.dirty) e.preventDefault(); });
 
 // ---------------- dữ liệu ----------------
 function fillSelect(sel, items, value) {

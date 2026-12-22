@@ -64,6 +64,20 @@
       <label class="chk" title="Xem bản trước khi chỉnh màu theo ảnh"><input type="checkbox" id="raw"> Bản chưa chỉnh màu</label>
       <button id="reset-cam" type="button" class="small">Đặt lại góc nhìn</button>
       <a id="dl" class="btn small" hidden download>Tải file .glb</a>
+      <button id="paint-on" type="button" class="small" hidden>Tô sửa texture</button>
+    </div>
+    <div id="paint-bar" class="m3-paint" hidden>
+      <label class="chk">Màu <input type="color" id="p-color" value="#f3d6c6"></label>
+      <label class="chk">Cỡ cọ <input type="range" id="p-size" min="2" max="60" value="12"></label>
+      <label class="chk">Độ đậm <input type="range" id="p-alpha" min="10" max="100" value="60"></label>
+      <label class="chk" title="Bấm lên model để lấy màu (hoặc giữ Alt khi bấm)"><input type="checkbox" id="p-pick"> Hút màu</label>
+      <button id="p-undo" type="button" class="small">Hoàn tác</button>
+      <button id="p-save" type="button" class="small primary">Lưu vào model</button>
+      <button id="p-reset" type="button" class="small" hidden>Về bản tự động</button>
+      <button id="p-off" type="button" class="small">Thoát tô</button>
+      <span id="p-msg" class="sub"></span>
+      <p class="sub" style="width:100%;margin:4px 0 0">Chuột trái để tô, chuột phải kéo để xoay, giữa kéo để dời, lăn để phóng to.
+        Mẹo: hút màu da ngay cạnh vùng lỗi rồi tô đè lên, giảm độ đậm để pha dần.</p>
     </div>
     <p class="sub">Kéo chuột trái để xoay, chuột phải để dời, lăn chuột để phóng to. File .glb mở được trong Godot, Blender, Mixamo.</p>
   </main>

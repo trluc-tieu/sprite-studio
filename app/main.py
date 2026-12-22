@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from . import config
 from .setup import detect, scan as scanner
 from .setup.installer import JobManager
-from .generate import export, model3d, workflows
+from .generate import export, glb, model3d, workflows
 from .generate.jobs import (GenQueue, edit_pose, pick_pose, pose_candidates_dir, pose_path,
                             pose3d_path, prev_pose_path, slugify)
 
@@ -745,6 +745,56 @@ def api_gen_file(job_id: str, name: str):
         fname = f"{j.character}_3d_{j.id}.glb"
         return FileResponse(f, media_type="model/gltf-binary", filename=fname, headers={"Cache-Control": cache})
     return FileResponse(f, headers={"Cache-Control": cache})
+
+
+def _model3d_job(job_id: str):
+    j = _job(job_id)
+    if j.kind != "model3d" or j.status != "done":
+        raise HTTPException(400, "Chỉ tô được model 3D đã tạo xong")
+    f = gen.result_dir(j) / "model.glb"
+    if not f.is_file():
+        raise HTTPException(404, "Không thấy file model")
+    return j, f
+
+
+@app.get("/api/gen/jobs/{job_id}/texture")
+def api_model3d_texture(job_id: str):
+    j, f = _model3d_job(job_id)
+    png = glb.base_texture(f.read_bytes())
+    if png is None:
+        raise HTTPException(404, "Model không có texture màu")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/gen/jobs/{job_id}/texture", dependencies=[Depends(local_only)])
+async def api_model3d_texture_save(job_id: str, image: UploadFile = File(...)):
+    """Lưu texture đã tô tay vào model.glb; bản trước lần tô đầu được giữ ở model_auto.glb để khôi phục."""
+    j, f = _model3d_job(job_id)
+    data = f.read_bytes()
+    try:
+        out = glb.set_base_texture(data, await image.read())
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Không lưu được texture: {e}")
+    backup = f.with_name("model_auto.glb")
+    if not backup.exists():
+        backup.write_bytes(data)
+    f.write_bytes(out)
+    j.outputs = {**j.outputs, "painted": True, "edited": True, "bytes": len(out)}
+    gen._save()
+    return {"ok": True, "bytes": len(out)}
+
+
+@app.post("/api/gen/jobs/{job_id}/texture/reset", dependencies=[Depends(local_only)])
+def api_model3d_texture_reset(job_id: str):
+    j, f = _model3d_job(job_id)
+    backup = f.with_name("model_auto.glb")
+    if not backup.is_file():
+        raise HTTPException(400, "Model này chưa được tô")
+    f.write_bytes(backup.read_bytes())
+    backup.unlink()
+    j.outputs = {**j.outputs, "painted": False, "edited": True, "bytes": f.stat().st_size}
+    gen._save()
+    return {"ok": True}
 
 
 @app.get("/api/gen/jobs/{job_id}/zip")

@@ -28,3 +28,6 @@
 .m3-info { position:absolute; left:12px; top:10px; color:#e6e8ee; font-size:13px; background:#0008; padding:4px 10px; border-radius:6px; }
 .m3-tools { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:10px; }
 .btn { display:inline-block; padding:3px 10px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); text-decoration:none; font-size:13px; }
+.m3-paint { display:flex; gap:6px 10px; align-items:center; flex-wrap:wrap; margin-top:8px; padding:8px 12px; border:1px solid var(--line); border-radius:10px; background:var(--card); }
+.m3-paint .chk { margin:0; }
+.m3-view-wrap.painting { cursor:crosshair; outline:2px solid var(--accent, #6b8afd); }

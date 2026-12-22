@@ -16,6 +16,12 @@ from app.generate.jobs import GenQueue, pose3d_path
 GLB = b"glTF\x02\x00\x00\x00" + b"\x00" * 64
 
 
+def png_bytes(im):
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
 def png(w, h, color=(200, 50, 50, 255), mode="RGBA"):
     buf = io.BytesIO()
     Image.new(mode, (w, h), color).save(buf, "PNG")
@@ -331,3 +337,72 @@ def test_glb_straighten_wedge_body():
     assert np.allclose(top[:, 2].min(), -0.2, atol=1e-4) and np.allclose(top[:, 2].max(), 0.2, atol=1e-4)
     _, c2 = glb.straighten(trimesh.creation.box(extents=(0.3, 1.5, 0.2)).export(file_type="glb"))
     assert c2 < 0.05
+
+
+def _textured_box_glb(tex_color=(128, 128, 128)):
+    """Hộp có UV + texture màu nền đồng nhất (dùng để thử chiếu ảnh và tô texture)."""
+    trimesh = pytest.importorskip("trimesh")
+    from trimesh.visual import TextureVisuals
+    from trimesh.visual.material import PBRMaterial
+    m = trimesh.creation.box(extents=(0.6, 1.0, 0.3))
+    m.unmerge_vertices()
+    # mỗi mặt hộp một ô UV riêng, xếp trên lưới 3x2 (không chồng nhau)
+    uv = np.zeros((len(m.vertices), 2))
+    normals = m.face_normals
+    for fi, face in enumerate(m.faces):
+        n = normals[fi]
+        axis = int(np.argmax(np.abs(n)))
+        cell = axis * 2 + (0 if n[axis] > 0 else 1)
+        cx, cy = cell % 3, cell // 3
+        other = [a for a in range(3) if a != axis]
+        p = m.vertices[face][:, other]
+        p = (p - m.bounds[0][other]) / (m.bounds[1][other] - m.bounds[0][other])
+        uv[face] = np.stack([(cx + 0.05 + 0.9 * p[:, 0]) / 3, (cy + 0.05 + 0.9 * p[:, 1]) / 2], 1)
+    img = Image.new("RGB", (96, 64), tex_color)
+    m.visual = TextureVisuals(uv=uv, material=PBRMaterial(baseColorTexture=img))
+    return m.export(file_type="glb")
+
+
+def test_glb_project_front_paints_front_only():
+    data = _textured_box_glb()
+    ref = Image.new("RGBA", (60, 100), (220, 20, 20, 255))   # bóng ảnh khớp mặt trước của hộp
+    out, fit = glb.project_front(data, png_bytes(ref))
+    assert fit > 0.9
+    tex = np.asarray(Image.open(io.BytesIO(glb.base_texture(out))).convert("RGB")).astype(int)
+    red = (tex[..., 0] > 180) & (tex[..., 1] < 60)
+    assert 0.05 < red.mean() < 0.3                     # chỉ ô UV của mặt trước (1/6 texture) bị tô
+    assert (tex[..., 0] == 128).mean() > 0.6           # các mặt khác giữ nguyên
+    # ảnh không khớp bóng (ngang thay vì đứng) thì giữ nguyên model
+    same, fit2 = glb.project_front(data, png_bytes(Image.new("RGBA", (100, 30), (220, 20, 20, 255))))
+    assert fit2 < 0.75 and same == data
+
+
+def test_api_model3d_texture_paint(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from app.generate.jobs import GenJob
+
+    monkeypatch.setattr(main.gen, "lib", type(main.gen.lib)(tmp_path / "lib"))
+    monkeypatch.setattr(main.gen, "index", tmp_path / "jobs.json")
+    j = GenJob(id="m3test0001", character="hero", action="model3d", view="front view", style="hd", seed=1,
+               subject="", kind="model3d", status="done", outputs={"model": "model.glb"})
+    main.gen.jobs[j.id] = j
+    d = main.gen.result_dir(j)
+    d.mkdir(parents=True)
+    orig = _textured_box_glb()
+    (d / "model.glb").write_bytes(orig)
+    c = TestClient(main.app)
+    try:
+        r = c.get(f"/api/gen/jobs/{j.id}/texture")
+        assert r.status_code == 200 and Image.open(io.BytesIO(r.content)).size == (96, 64)
+        bad = c.post(f"/api/gen/jobs/{j.id}/texture", files={"image": ("t.png", png_bytes(Image.new("RGB", (10, 10))), "image/png")})
+        assert bad.status_code == 400
+        green = png_bytes(Image.new("RGB", (96, 64), (0, 255, 0)))
+        assert c.post(f"/api/gen/jobs/{j.id}/texture", files={"image": ("t.png", green, "image/png")}).status_code == 200
+        assert (d / "model_auto.glb").read_bytes() == orig and j.outputs["painted"]
+        tex = Image.open(io.BytesIO(glb.base_texture((d / "model.glb").read_bytes()))).convert("RGB")
+        assert tex.getpixel((5, 5)) == (0, 255, 0)
+        assert c.post(f"/api/gen/jobs/{j.id}/texture/reset").status_code == 200
+        assert (d / "model.glb").read_bytes() == orig and not (d / "model_auto.glb").exists()
+    finally:
+        main.gen.jobs.pop(j.id, None)
