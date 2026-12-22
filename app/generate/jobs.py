@@ -943,6 +943,11 @@ class GenQueue:
             outputs["recolored"] = True
         except Exception as e:  # noqa: BLE001 - chỉnh màu hỏng thì vẫn giữ model
             errors.append(f"chỉnh màu: {e}")
+        try:   # texture nướng từ voxel nhoè mắt, miệng: chiếu lại ảnh gốc nhìn thẳng lên phần quay ra trước
+            data, fit = glb.project_front(data, front.read_bytes())
+            outputs["front_fit"] = round(fit, 3)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"chiếu ảnh gốc: {e}")
         if errors:
             outputs["post_error"] = "; ".join(errors)
         (d / "model.glb").write_bytes(data)
