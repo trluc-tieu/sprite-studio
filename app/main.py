@@ -848,7 +848,7 @@ def api_model3d_options():
 class Model3DIn(BaseModel):
     engine: str = "pixal3d"
     quality: str = "game"
-    src: str = "tpose"
+    src: str = "source"
     redo_pose: bool = False
     seed: int | None = None
 
