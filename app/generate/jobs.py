@@ -934,6 +934,8 @@ class GenQueue:
             try:
                 data, fwd, side = glb.upright(data)
                 outputs["lean"] = [round(fwd, 1), round(side, 1)]
+                data, shift = glb.straighten(data)   # váy/thân dựng thành hình nêm chìa ra sau: nắn lại dưới đầu
+                outputs["spine_shift"] = round(shift, 3)
             except Exception as e:  # noqa: BLE001
                 errors.append(f"dựng thẳng: {e}")
         try:   # màu texture nướng từ voxel thường nhạt: kéo về giống ảnh gốc
