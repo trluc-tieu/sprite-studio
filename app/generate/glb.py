@@ -216,3 +216,61 @@ def upright(data: bytes, min_deg: float = 2.0, max_deg: float = 35.0) -> tuple[b
                 acc["min"] = arr[:, :3].min(0).tolist()
                 acc["max"] = arr[:, :3].max(0).tolist()
     return write(gltf, bytes(buf)), fwd, side
+
+
+def _spine_offsets(v: np.ndarray, n: int = 48) -> tuple[np.ndarray, np.ndarray]:
+    """Độ lệch trước/sau (Z) của từng lát cắt ngang phần thân dưới cổ so với cổ.
+    Pixal3D đoán bề dày từ ảnh mặt trước nên váy/thân hay bị dựng thành hình nêm chìa ra sau,
+    nhìn ngang như người đứng xiên. Cổ = lát mỏng nhất (theo Z) trong khoảng 40–80% chiều cao."""
+    y = v[:, 1]
+    lo, hi = float(y.min()), float(y.max())
+    edges = np.linspace(lo, hi, n + 1)
+    centers = (edges[:-1] + edges[1:]) / 2
+    mid = np.full(n, np.nan)
+    depth = np.full(n, np.nan)
+    k = np.clip(((y - lo) / max(hi - lo, 1e-9) * n).astype(int), 0, n - 1)
+    for i in range(n):
+        z = v[k == i, 2]
+        if len(z):
+            mid[i] = (z.min() + z.max()) / 2
+            depth[i] = z.max() - z.min()
+    ok = ~np.isnan(mid)
+    if ok.sum() < 4:
+        return centers, np.zeros(n)
+    mid = np.interp(centers, centers[ok], mid[ok])
+    depth = np.interp(centers, centers[ok], depth[ok])
+    r = (centers - lo) / max(hi - lo, 1e-9)
+    band = np.where((r > 0.4) & (r < 0.8))[0]
+    neck = int(band[np.argmin(depth[band])])
+    off = mid - mid[neck]
+    off[neck:] = 0
+    g = np.exp(-0.5 * (np.arange(-6, 7) / 2.5) ** 2)
+    off = np.convolve(np.pad(off, 6, mode="edge"), g / g.sum(), "valid")
+    off[neck:] = 0
+    return centers, off
+
+
+def straighten(data: bytes, min_shift: float = 0.01) -> tuple[bytes, float]:
+    """Nắn thân dưới cổ cho thẳng dưới đầu: dời mỗi lát cắt ngang theo Z để tâm trước/sau của nó
+    thẳng hàng với cổ. Đầu giữ nguyên, nhìn thẳng không đổi. Trả về (glb, độ dời lớn nhất / chiều cao)."""
+    gltf, binary = read(data)
+    prims = [p for m in gltf.get("meshes", []) for p in m.get("primitives", [])]
+    pos_ids = sorted({p["attributes"]["POSITION"] for p in prims if "POSITION" in p.get("attributes", {})})
+    if not pos_ids:
+        return data, 0.0
+    allv = np.concatenate([_accessor_array(gltf, binary, i)[0][:, :3] for i in pos_ids])
+    centers, off = _spine_offsets(allv)
+    h = float(np.ptp(allv[:, 1])) or 1.0
+    worst = float(np.abs(off).max()) / h
+    if worst < min_shift:
+        return data, worst
+    buf = bytearray(binary)
+    for idx in pos_ids:
+        arr, view, o = _accessor_array(gltf, binary, idx)
+        arr[:, 2] -= np.interp(arr[:, 1], centers, off)
+        start = gltf["bufferViews"][view].get("byteOffset", 0) + o
+        buf[start: start + arr.nbytes] = arr.astype(np.float32).tobytes()
+        acc = gltf["accessors"][idx]
+        acc["min"] = arr[:, :3].min(0).tolist()
+        acc["max"] = arr[:, :3].max(0).tolist()
+    return write(gltf, bytes(buf)), worst

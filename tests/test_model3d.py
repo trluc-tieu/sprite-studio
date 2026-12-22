@@ -306,3 +306,28 @@ def test_upright_fixes_forward_lean():
     assert abs(f2) < 2 and abs(s2) < 2
     # lệch nhỏ thì để nguyên
     assert glb.upright(out)[0] == out
+
+
+def test_glb_straighten_wedge_body():
+    """Thân hình nêm (đáy chìa ra sau) được nắn cho thẳng dưới cổ; đầu giữ nguyên."""
+    trimesh = pytest.importorskip("trimesh")
+    from app.generate import glb
+    parts = []
+    for i in range(10):   # thân: các lát dời dần ra sau khi xuống thấp
+        b = trimesh.creation.box(extents=(0.4, 0.1, 0.2))
+        b.apply_translation((0, 0.05 + i * 0.1, -0.03 * (9 - i)))
+        parts.append(b)
+    neck = trimesh.creation.box(extents=(0.1, 0.1, 0.05)); neck.apply_translation((0, 1.05, 0))
+    head = trimesh.creation.box(extents=(0.5, 0.5, 0.4)); head.apply_translation((0, 1.35, 0))
+    m = trimesh.util.concatenate(parts + [neck, head])
+    data = m.export(file_type="glb")
+    out, shift = glb.straighten(data)
+    assert shift > 0.05
+    m2 = trimesh.load(io.BytesIO(out), file_type="glb", force="mesh", process=False)
+    v = m2.vertices
+    low = v[v[:, 1] < 0.3]
+    assert abs((low[:, 2].min() + low[:, 2].max()) / 2) < 0.06   # đáy về dưới cổ (trước đó ≈ -0.25)
+    top = v[v[:, 1] > 1.2]
+    assert np.allclose(top[:, 2].min(), -0.2, atol=1e-4) and np.allclose(top[:, 2].max(), 0.2, atol=1e-4)
+    same, s2 = glb.straighten(trimesh.creation.box(extents=(0.3, 1.5, 0.2)).export(file_type="glb"))
+    assert s2 < 0.01
